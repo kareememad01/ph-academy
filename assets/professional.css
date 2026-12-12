@@ -45,7 +45,7 @@ footer{padding-bottom:110px}
 /* ===== Themes + premium fonts/interface (STOPER) ===== */
 :root{
   --font:'IBM Plex Sans Arabic','Cairo',system-ui,sans-serif;
-  --font-head:'Amiri','IBM Plex Sans Arabic',serif;
+  --font-head:'Cairo','Tajawal','IBM Plex Sans Arabic',sans-serif;
   --surface:#ffffff;--surface2:#f4f6f0;--header-bg:rgba(255,255,255,.92);
   --input-bg:#ffffff;--body-a:#ffffff;--body-b:#eef1ea;--glow1:rgba(15,118,110,.10);--glow2:rgba(212,175,55,.12);
   --on-accent:#171204;
@@ -153,7 +153,7 @@ table th{background:var(--surface2);border-radius:8px}
 
 /* ===== Teryaq (منصة ترياق) visual identity — big-platform system (STOPER) =====
    Brand: deep emerald + gold on ivory. Logo always circular, gold ring.
-   Type: Amiri display / IBM Plex Sans Arabic UI. 8pt spacing scale. */
+   Type: Cairo/Tajawal display / IBM Plex Sans Arabic UI. 8pt spacing scale. */
 :root{
   --brand-900:#06231c;--brand-800:#0a352a;--brand-700:#0f766e;--brand-500:#0d9488;
   --accent-500:#d4af37;--accent-600:#b08a20;--accent-700:#8a6d1f;
@@ -478,3 +478,195 @@ html[data-theme="medical"] .cat-ic{background:linear-gradient(145deg,#e0f2fe,#cf
   .chip-c{display:none}.cta-banner{padding:26px 20px}
   .section-head{align-items:flex-start}
 }
+
+
+/* ===== Teryaq typography upgrade — Cairo/Tajawal headings, IBM Plex body =====
+   Professional Arabic pairing: geometric Cairo (900/800) for display,
+   Tajawal as heading fallback, IBM Plex Sans Arabic for readable UI/body.
+   Arabic script: no negative tracking, generous line-height, balanced heads. */
+:root{
+  --font:'IBM Plex Sans Arabic','Tajawal',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --font-head:'Cairo','Tajawal','IBM Plex Sans Arabic',sans-serif;
+  --fs-xs:.78rem;--fs-sm:.875rem;--fs-base:1rem;--fs-lg:1.125rem;
+  --fs-xl:clamp(1.25rem,2.2vw,1.45rem);
+  --fs-2xl:clamp(1.7rem,3.6vw,2.3rem);
+  --fs-hero:clamp(2.5rem,6.8vw,4.4rem);
+  --lh-tight:1.35;--lh-head:1.45;--lh-body:1.85;
+}
+body{font-family:var(--font);font-size:var(--fs-base);line-height:var(--lh-body);
+  letter-spacing:0;font-weight:400;font-kerning:normal;
+  font-variant-numeric:tabular-nums}
+p,li,td,.sub,.card p,.notice{line-height:var(--lh-body);text-wrap:pretty}
+small,.card-meta,.badge{font-size:var(--fs-sm)}
+h1,h2,h3,h4,.hero h1,.hero h2,.section>h2,.section-head h2,.modal-box h2,
+.theme-panel h3,.cta-banner h3,.contact-panel h3,.pro-plan h3,.card h3{
+  font-family:var(--font-head);letter-spacing:0;text-wrap:balance}
+h1,.hero h1{font-weight:900;line-height:var(--lh-tight)}
+h2,.section>h2,.section-head h2{font-weight:800;line-height:var(--lh-head)}
+h3,h4,.card h3,.pro-plan h3{font-weight:800;line-height:1.55}
+.hero h1{font-size:var(--fs-hero)}
+.hero p{font-size:var(--fs-lg);line-height:1.95;font-weight:500}
+.section>.sub,.section-head .sub{font-size:var(--fs-lg);font-weight:500}
+.card h3{font-size:1.3rem}
+.brand b{font-family:var(--font-head);font-weight:900;letter-spacing:.5px}
+.brand small{font-family:var(--font);font-weight:600;letter-spacing:0}
+nav.main button,.drawer nav.main button,.tabs button,.cat-item,
+.btn,.hero-eyebrow,.theme-opt{font-family:var(--font-head);font-weight:700;letter-spacing:0}
+.btn{font-weight:800}
+.field label,.pro-faq summary{font-family:var(--font-head);font-weight:700;letter-spacing:0}
+input,select,textarea,button{font-family:var(--font)}
+.stat b,.course-price,.pay-number b,.step .num{font-family:var(--font-head);
+  font-weight:900;font-variant-numeric:tabular-nums;letter-spacing:0}
+.hero-chip b{font-family:var(--font-head);font-weight:800}
+@media(max-width:640px){
+  :root{--fs-hero:clamp(2.15rem,10.5vw,2.9rem);--fs-2xl:1.65rem;--fs-lg:1.05rem}
+  body{line-height:1.8}
+  .card h3{font-size:1.18rem}
+}
+
+/* ===== Teryaq professional UX + animation layer =====
+   Scroll reveal, hero float, card lift, button shine/ripple, skeletons.
+   Reveal hiding is JS-gated (.ux-pending added by app.js) so content is
+   never hidden when JS/IntersectionObserver is unavailable. */
+:root{
+  --ux-ease:cubic-bezier(.22,1,.36,1);
+  --ux-fast:.22s;--ux-med:.45s;--ux-slow:.8s;
+}
+html{scroll-behavior:smooth}
+body{transition:background .4s ease,color .4s ease}
+header{transition:box-shadow .3s ease,background .35s ease}
+a,button,input,select,textarea,summary{transition:border-color var(--ux-fast) ease,
+  background-color var(--ux-fast) ease,color var(--ux-fast) ease,
+  box-shadow var(--ux-fast) ease,transform var(--ux-fast) var(--ux-ease)}
+#app.ux-page{animation:uxPageIn .5s var(--ux-ease) both}
+@keyframes uxPageIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+/* Scroll reveal (stagger via --ux-delay set in app.js) */
+.ux-reveal{will-change:opacity,transform}
+.ux-pending{opacity:0;transform:translateY(28px) scale(.985)}
+.ux-in{opacity:1;transform:none;
+  transition:opacity .7s var(--ux-ease) var(--ux-delay,0ms),
+             transform .7s var(--ux-ease) var(--ux-delay,0ms)}
+.ux-instant .ux-pending,.ux-instant .ux-in{transition:none!important;opacity:1;transform:none}
+
+/* Hero float + living glow */
+.hero .logo-orbit{animation:uxHeroFloat 6.5s ease-in-out infinite}
+.hero::after{content:"";position:absolute;inset:auto -12% -55% auto;width:520px;height:520px;
+  border-radius:50%;pointer-events:none;filter:blur(10px);
+  background:radial-gradient(circle,rgba(103,232,249,.34),transparent 65%);
+  animation:uxGlow 7s ease-in-out infinite alternate}
+.hero-eyebrow{animation:uxEyebrow 3.6s ease-in-out infinite}
+.hero-chip{transition:transform .35s var(--ux-ease),box-shadow .35s ease}
+.hero-chip:hover{box-shadow:0 26px 54px rgba(4,30,51,.4)}
+.chip-a{animation-duration:5.2s}.chip-b{animation-duration:6.1s}.chip-c{animation-duration:5.7s}
+@keyframes uxHeroFloat{0%,100%{transform:translateY(0) rotate(0deg)}
+  50%{transform:translateY(-13px) rotate(.6deg)}}
+@keyframes uxGlow{from{opacity:.45;transform:translate3d(0,0,0) scale(1)}
+  to{opacity:.95;transform:translate3d(-46px,-28px,0) scale(1.14)}}
+@keyframes uxEyebrow{0%,100%{box-shadow:0 0 0 0 rgba(103,232,249,0)}
+  50%{box-shadow:0 0 0 6px rgba(103,232,249,.13)}}
+
+/* Cards / rows / categories: lift, sheen, cover zoom */
+.card,.step,.row,.cat-item,.pro-faq details,.stat{
+  transition:transform .38s var(--ux-ease),box-shadow .38s ease,border-color .3s ease,background-color .3s ease}
+.card{transform:translateZ(0)}
+.card:hover{transform:translateY(-8px)}
+.card::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:linear-gradient(115deg,transparent 32%,rgba(255,255,255,.20) 48%,transparent 64%);
+  transform:translateX(130%);transition:transform .85s var(--ux-ease)}
+.card:hover::after{transform:translateX(-130%)}
+.course-cover img,.showcase-ic{transition:transform .6s var(--ux-ease)}
+.card:hover .course-cover img.cover-img{transform:scale(1.07)}
+.card:hover .course-cover img:not(.cover-img),.card:hover .showcase-ic{transform:scale(1.08) rotate(-2deg)}
+.row:hover{transform:translateX(-4px)}
+.cat-item:hover .cat-ic{transform:translateY(-3px) scale(1.06)}
+.cat-ic{transition:transform .35s var(--ux-ease),box-shadow .35s ease}
+.price-arrow{transition:transform .35s var(--ux-ease)}
+.card:hover .price-arrow{transform:translateX(-4px) scale(1.06)}
+.pro-plan-hot{animation:uxPlanPulse 4.5s ease-in-out infinite}
+@keyframes uxPlanPulse{0%,100%{box-shadow:0 26px 55px rgba(2,132,199,.24)}
+  50%{box-shadow:0 32px 68px rgba(2,132,199,.40)}}
+
+/* Buttons: shine sweep + JS ripple + tactile press */
+.btn,nav.main button,.tabs button,.theme-opt,.cat-item,.car-btn{
+  position:relative;overflow:hidden;isolation:isolate;-webkit-tap-highlight-color:transparent}
+.btn::before{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.42) 50%,transparent 70%);
+  transform:translateX(140%);transition:transform .7s var(--ux-ease)}
+.btn:hover::before,.btn:focus-visible::before{transform:translateX(-140%)}
+.btn:active{transform:translateY(1px) scale(.975)}
+.btn:disabled::before{display:none}
+.ux-ripple{position:absolute;z-index:1;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(255,255,255,.65) 0%,rgba(255,255,255,.18) 55%,transparent 72%);
+  transform:translate(-50%,-50%) scale(0);animation:uxRipple .65s var(--ux-ease) forwards}
+@keyframes uxRipple{to{transform:translate(-50%,-50%) scale(1);opacity:0}}
+.support-fab{animation:uxFab 3.8s ease-in-out infinite}
+@keyframes uxFab{0%,100%{box-shadow:0 10px 26px rgba(18,140,126,.42),0 0 0 0 rgba(37,211,102,.35)}
+  50%{box-shadow:0 14px 32px rgba(18,140,126,.5),0 0 0 12px rgba(37,211,102,0)}}
+
+/* Skeleton loading (route + player/file placeholders) */
+.ux-skeleton{padding:28px 0 10px}
+.ux-skel{position:relative;overflow:hidden;border-radius:22px;
+  background:linear-gradient(100deg,var(--surface2) 38%,var(--surface) 50%,var(--surface2) 62%);
+  background-size:220% 100%;animation:uxShimmer 1.35s linear infinite;
+  border:1px solid var(--line)}
+.ux-skel-hero{height:340px;border-radius:34px;margin-bottom:26px}
+.ux-skel-title{height:38px;width:min(430px,78%);margin:8px 0 22px}
+.ux-skel-line{height:16px;margin:12px 0}
+.ux-skel-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(262px,1fr));gap:22px}
+.ux-skel-card{height:300px}
+.ux-skel-row{height:82px;margin-bottom:12px;border-radius:18px}
+.ux-skel-player{height:min(56vh,460px);border-radius:18px}
+@keyframes uxShimmer{from{background-position:180% 0}to{background-position:-60% 0}}
+.spinner{animation:spin .8s linear infinite,uxSpinnerGlow 1.6s ease-in-out infinite alternate}
+@keyframes uxSpinnerGlow{from{filter:drop-shadow(0 0 0 rgba(34,211,238,0))}
+  to{filter:drop-shadow(0 0 12px rgba(34,211,238,.65))}}
+
+/* Surfaces: modal, drawer, toast, tabs, progress, FAQ */
+.modal{transition:opacity .3s ease}
+.modal-box{animation:uxModalIn .42s var(--ux-ease) both}
+@keyframes uxModalIn{from{opacity:0;transform:translateY(26px) scale(.97)}
+  to{opacity:1;transform:none}}
+.drawer{transition:transform .42s var(--ux-ease)}
+.theme-panel.open{animation:uxPanelIn .32s var(--ux-ease) both}
+@keyframes uxPanelIn{from{opacity:0;transform:translateY(-10px) scale(.97)}
+  to{opacity:1;transform:none}}
+#toast{animation:uxToastIn .42s var(--ux-ease) both}
+@keyframes uxToastIn{from{opacity:0;transform:translateY(18px) scale(.96)}
+  to{opacity:1;transform:none}}
+.pro-faq details{transition:box-shadow .3s ease,border-color .3s ease}
+.pro-faq details[open]{border-color:var(--teal)}
+.pro-faq summary{transition:color .25s ease}
+.progressbar i,.uploadbar i{position:relative;overflow:hidden;
+  transition:width .7s var(--ux-ease)}
+.progressbar i::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.5) 50%,transparent 70%);
+  background-size:220% 100%;animation:uxShimmer 1.8s linear infinite}
+.opt{transition:transform .25s var(--ux-ease),border-color .25s ease,background-color .25s ease}
+.opt:hover{transform:translateX(-3px)}
+.opt.sel{transform:scale(1.01)}
+.field input:focus,.field select:focus,.field textarea:focus,.searchbox:focus{
+  transform:translateY(-1px)}
+
+/* Respect reduced motion: no float/shine/reveal/ripple motion at all */
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto!important}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .ux-pending{opacity:1!important;transform:none!important}
+  .card:hover,.row:hover,.cat-item:hover,.btn:hover,.hero-chip:hover{transform:none!important}
+  .card::after,.btn::before{display:none!important}
+  .ux-skel{background:var(--surface2)}
+}
+
+/* Google sign-in — prominent in auth modal */
+.btn-google{width:100%;min-height:58px;gap:12px;background:#fff;color:#1f2a37;
+  border:2px solid rgba(2,132,199,.45);font-size:1.08rem;font-weight:800;
+  box-shadow:0 14px 34px rgba(7,55,99,.16)}
+.btn-google:hover{border-color:#0284c7;transform:translateY(-2px);
+  box-shadow:0 20px 44px rgba(7,55,99,.24)}
+.btn-google svg{flex:none}
+.btn-google[disabled]{opacity:.65;cursor:wait}
+.auth-divider{display:flex;align-items:center;gap:14px;margin:18px 0 4px;
+  color:var(--muted);font-weight:700;font-size:.92rem}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;height:1px;
+  background:linear-gradient(90deg,transparent,var(--line),transparent)}

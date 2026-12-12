@@ -29,6 +29,81 @@ function toast(msg) {
   const t = $("toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = "none"; }, 4200);
 }
+
+/* ---------------- professional UX: reveal, ripple, skeletons ----------------
+   Pure presentation layer: never changes data, routes, or actions.
+   Reveal hiding is added by JS only, and reduced-motion users (or browsers
+   without IntersectionObserver) always see content immediately. */
+const uxReducedMotion = () =>
+  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+let uxObserver = null;
+function skeletonHTML(kind = "page") {
+  if (kind === "player") return `<div class="ux-skel ux-skel-player" aria-hidden="true"></div>`;
+  const cards = Array.from({ length: 6 }, () => `<div class="ux-skel ux-skel-card"></div>`).join("");
+  const rows = Array.from({ length: 4 }, () => `<div class="ux-skel ux-skel-row"></div>`).join("");
+  const head = kind === "home"
+    ? `<div class="ux-skel ux-skel-hero"></div>`
+    : `<div class="ux-skel ux-skel-title"></div><div class="ux-skel ux-skel-line" style="width:62%"></div>`;
+  return `<div class="ux-skeleton" role="status" aria-label="جارٍ التحميل">${head}
+    <div class="ux-skel-grid">${cards}</div><div style="margin-top:22px">${rows}</div></div>`;
+}
+function initUX(rootEl = document) {
+  const instant = uxReducedMotion() || !("IntersectionObserver" in window) ||
+    (route.name === "courses" && !!catalogFilter.q);
+  document.documentElement.classList.toggle("ux-instant", instant);
+  const targets = rootEl.querySelectorAll(
+    ".hero,.section,.card,.step,.row,.panel,.cat-strip,.cta-banner," +
+    ".pro-faq details,.contact-panel,.stat,.notice,.qblock");
+  if (!targets.length) return;
+  if (instant) {
+    targets.forEach((el) => el.classList.add("ux-reveal", "ux-in"));
+    return;
+  }
+  if (!uxObserver) {
+    uxObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          entry.target.classList.remove("ux-pending");
+          entry.target.classList.add("ux-in");
+          uxObserver.unobserve(entry.target);
+        }
+      }
+    }, { threshold: 0.08, rootMargin: "0px 0px -6% 0px" });
+  }
+  targets.forEach((el, i) => {
+    if (el.classList.contains("ux-in")) return;
+    el.classList.add("ux-reveal", "ux-pending");
+    // Stagger siblings in grids/strips; cap so late items never feel slow.
+    const siblings = el.parentElement
+      ? [...el.parentElement.children].filter((n) => n.classList?.contains("ux-reveal"))
+      : [];
+    const idx = Math.max(0, siblings.indexOf(el));
+    el.style.setProperty("--ux-delay", `${Math.min(idx, 7) * 70}ms`);
+    uxObserver.observe(el);
+  });
+  // Safety net: nothing may stay hidden if observation misses an element.
+  setTimeout(() => rootEl.querySelectorAll?.(".ux-pending").forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.top < window.innerHeight * 1.15) {
+      el.classList.remove("ux-pending"); el.classList.add("ux-in");
+    }
+  }), 1400);
+}
+document.addEventListener("pointerdown", (e) => {
+  if (uxReducedMotion()) return;
+  const el = e.target.closest(".btn,nav.main button,.tabs button,.theme-opt,.car-btn");
+  if (!el || el.disabled) return;
+  const r = el.getBoundingClientRect();
+  const size = Math.max(r.width, r.height) * 2.1;
+  const ripple = document.createElement("span");
+  ripple.className = "ux-ripple";
+  ripple.style.width = ripple.style.height = `${size}px`;
+  ripple.style.left = `${e.clientX - r.left}px`;
+  ripple.style.top = `${e.clientY - r.top}px`;
+  el.appendChild(ripple);
+  setTimeout(() => ripple.remove(), 700);
+}, { passive: true });
+
 const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : (v || 0));
 const fmtDate = (v) => tsMs(v) ? new Date(tsMs(v)).toLocaleDateString("ar-EG") : "—";
 const extractYoutubeId = (u) => {
@@ -132,6 +207,9 @@ async function initFirebase() {
     });
   } catch { db = fsMod.getFirestore(app); }
   fb = { app, auth: authMod.getAuth(app), db, api: { auth: authMod, fs: fsMod } };
+  authMod.getRedirectResult(fb.auth).then((res) => {
+    if (res?.user) toast("✅ تم تسجيل الدخول بجوجل — أهلاً بيك في منصة ترياق");
+  }).catch((err) => toast(googleAuthErrorMessage(err)));
 
   authMod.onAuthStateChanged(fb.auth, async (u) => {
     user = u;
@@ -776,6 +854,7 @@ function openModal(html, wide = false) {
   box.className = "modal-box" + (wide ? " wide" : "");
   box.innerHTML = `<button class="x" data-action="close-modal" aria-label="إغلاق">✕</button>` + html;
   $("modal").classList.add("open");
+  initUX(box);
 }
 function closeModal() {
   // Closing during a quiz = auto-submit (no escaping the exam by closing it).
@@ -890,6 +969,12 @@ function openAuth(tab = "login") {
     <img class="logo-sm" src="./assets/logo.jpg" alt="منصة ترياق">
     <h2 style="text-align:center">بوابة الدخول الموحدة</h2>
     <p style="text-align:center;color:var(--muted);margin-bottom:18px">منصة ترياق — حسابك وتقدمك على كل أجهزتك</p>
+
+    <button class="btn btn-google" type="button" data-action="google-login" aria-label="تسجيل الدخول بجوجل">
+      <svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
+      <span>تسجيل الدخول بجوجل</span>
+    </button>
+    <div class="auth-divider" aria-hidden="true"><span>أو بالبريد الإلكتروني</span></div>
     <div class="tabs" style="justify-content:center">
       <button data-action="auth-tab" data-tab="login" class="${tab === "login" ? "active" : ""}">🔐 تسجيل الدخول</button>
       <button data-action="auth-tab" data-tab="register" class="${tab === "register" ? "active" : ""}">🎓 إنشاء حساب طالب</button>
@@ -928,6 +1013,53 @@ function openAuth(tab = "login") {
   const lf = $("login-form"), rf = $("register-form");
   if (lf) lf.addEventListener("submit", handleLogin);
   if (rf) rf.addEventListener("submit", handleRegister);
+}
+
+
+function googleAuthErrorMessage(err) {
+  const code = err?.code || "";
+  if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request")
+    return "⚠️ اتقفلت نافذة جوجل قبل إتمام الدخول — جرّب تاني";
+  if (code === "auth/account-exists-with-different-credential")
+    return "⚠️ الإيميل ده مسجل قبل كده بطريقة تانية — سجّل دخولك بالإيميل وكلمة المرور";
+  if (code === "auth/unauthorized-domain")
+    return "⚠️ الدومين الحالي غير مضاف في Firebase — ضيفه في Authorized domains وحاول تاني";
+  if (code === "auth/operation-not-allowed")
+    return "⚠️ تسجيل الدخول بجوجل غير مفعّل في Firebase Console";
+  if (code === "auth/network-request-failed")
+    return "⚠️ مشكلة في الاتصال — راجع النت وحاول تاني";
+  return `⚠️ تعذر تسجيل الدخول بجوجل${err?.message ? ` (${err.message})` : ""}`;
+}
+async function handleGoogleLogin(btn) {
+  if (!fb) { toast("⚠️ المنصة لسه بتحمّل — استنى لحظة وحاول تاني"); return; }
+  const label = btn?.querySelector("span");
+  const original = label?.textContent;
+  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
+  if (label) label.textContent = "جارٍ فتح جوجل…";
+  try {
+    const provider = new fb.api.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    await fb.api.auth.signInWithPopup(fb.auth, provider);
+    closeModal();
+    toast("✅ تم تسجيل الدخول بجوجل — أهلاً بيك في منصة ترياق");
+  } catch (err) {
+    // Popup blockers / in-app browsers: fall back to full-page redirect.
+    if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
+      try {
+        const provider = new fb.api.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        await fb.api.auth.signInWithRedirect(fb.auth, provider);
+        return;
+      } catch (redirectErr) { toast(googleAuthErrorMessage(redirectErr)); }
+    } else {
+      toast(googleAuthErrorMessage(err));
+    }
+  } finally {
+    if (btn && document.body.contains(btn)) {
+      btn.disabled = false; btn.removeAttribute("aria-busy");
+      if (label && original) label.textContent = original;
+    }
+  }
 }
 
 async function handleLogin(e) {
@@ -1197,7 +1329,7 @@ async function openLecture(lecture) {
     <span class="badge">${esc(lecture.chapter || "محاضرة")}</span>
     <h2 style="margin:10px 0 4px">${esc(lecture.title)}</h2>
     <p style="color:var(--muted);margin-bottom:16px;line-height:1.9">${esc(lecture.description || "")}</p>
-    <div id="player-area"><div class="spinner"></div>
+    <div id="player-area">${skeletonHTML("player")}
       <p style="text-align:center;color:var(--muted)">⏳ جاري تجهيز المحاضرة داخل المنصة...</p></div>`, true);
   // YouTube (unlisted) lecture: embedded player INSIDE the platform —
   // the student never leaves for the YouTube app. Related videos are
@@ -1355,7 +1487,7 @@ async function openFile(file) {
     <span class="badge teal">${esc(file.category || "ملف")}</span>
     <h2 style="margin:10px 0 4px">${esc(file.title)}</h2>
     <p style="color:var(--muted);margin-bottom:16px;line-height:1.9">${esc(file.description || "")}</p>
-    <div id="file-area"><div class="spinner"></div></div>`, true);
+    <div id="file-area">${skeletonHTML("player")}</div>`, true);
   // Google Drive file: preview inside the platform, or open directly in Drive.
   if (file.driveId || file.driveUrl) {
     const course = courseById(file.courseId);
@@ -3237,14 +3369,17 @@ async function render() {
       ⚠️ Firebase غير مربوط بعد — ضع إعدادات المشروع في public/firebase-config.js</div>`;
     return;
   }
-  if (!fb) { app.innerHTML = `<div class="spinner"></div>`; return; }
+  if (!fb) { app.setAttribute("aria-busy","true"); app.innerHTML = skeletonHTML(route.name === "home" ? "home" : "page"); return; }
   const needsAuth = ["courses", "dashboard", "course", "notifications", "admin", "leaderboard"].includes(route.name);
   if (needsAuth && !user) {
+    app.removeAttribute("aria-busy");
     app.innerHTML = viewHome();
+    initUX(app);
     openAuth("login");
     return;
   }
-  app.innerHTML = `<div class="spinner"></div>`;
+  app.setAttribute("aria-busy", "true");
+  app.innerHTML = skeletonHTML(route.name === "home" ? "home" : "page");
   try {
     let html;
     switch (route.name) {
@@ -3256,7 +3391,10 @@ async function render() {
       case "admin": html = await viewAdmin(); break;
       default: html = viewHome();
     }
+    app.removeAttribute("aria-busy");
+    app.classList.remove("ux-page"); void app.offsetWidth; app.classList.add("ux-page");
     app.innerHTML = pushBanner() + html;
+    initUX(app);
     animateCounters();
     bindAdminForms();
     const search = $("catalog-search");
@@ -3274,6 +3412,7 @@ async function render() {
     });
   } catch (err) {
     console.error(err);
+    app.removeAttribute("aria-busy");
     app.innerHTML = `<div class="empty"><span class="big">⚠️</span>
       حدث خطأ أثناء التحميل. <a href="#/">عودة للرئيسية</a></div>`;
   }
@@ -3293,6 +3432,7 @@ document.addEventListener("click", async (e) => {
   }
   else if (action === "auth") openAuth(el.dataset.tab || "login");
   else if (action === "auth-tab") openAuth(el.dataset.tab);
+  else if (action === "google-login") handleGoogleLogin(el);
   else if (action === "forgot") { e.preventDefault(); handleForgot(); }
   else if (action === "close-modal") closeModal();
   else if (action === "resend-verify") {
