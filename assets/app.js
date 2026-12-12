@@ -1763,16 +1763,18 @@ function renderQuizRunner(review = null) {
   const order = quizRun.order || questions.map((_, i) => i);
   const optionOrder = quizRun.optionOrder || questions.map((q) => (q.options || []).map((_, i) => i));
   const maxAttempts = quiz.maxAttempts ?? 0;
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+  const answered = answers.filter((a) => a >= 0).length;
+  openModal(`<div class="quiz-shell">
+    <div class="quiz-head">
       <h2>⚡ ${esc(quiz.title)}</h2>
       ${quizRun.endsAt && !review ? `<span class="timer" id="quiz-timer">⏱️ ${fmtClock((quizRun.endsAt - Date.now()) / 1000)}</span>` : ""}
     </div>
-    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">${esc(quiz.description || "")}
+    <p class="quiz-meta">${esc(quiz.description || "")}
       ${quiz.duration ? `• المدة ${quiz.duration} دقيقة` : ""} • ${questions.length} سؤال
       ${quiz.passScore ? `• النجاح من ${quiz.passScore}%` : ""}
       ${maxAttempts > 0 ? `• المحاولات المسموحة: ${maxAttempts}` : ""}</p>
-    ${!review ? `<div class="notice" style="margin-bottom:16px">🛡️ نظام الامتحان مشدد: الأسئلة والاختيارات بترتيب عشوائي،
+    ${!review ? `<div class="quiz-progress" aria-live="polite"><div><b>تقدم إجاباتك</b><span id="quiz-answered">${answered} من ${questions.length} سؤال</span></div><div class="progressbar"><i id="quiz-answered-bar" style="width:${questions.length ? Math.round(answered / questions.length * 100) : 0}%"></i></div></div>
+    <div class="notice quiz-guard">🛡️ نظام الامتحان مشدد: الأسئلة والاختيارات بترتيب عشوائي،
       والنسخ والكليك اليمين متعطلين، ومغادرة صفحة الامتحان 3 مرات بتسلّم الكويز تلقائياً.
       ${quizRun.violations ? `تنبيهاتك حتى الآن: ${quizRun.violations}/3` : ""}</div>` : ""}
     ${review ? `<div class="notice ${review.percent >= (quiz.passScore || 60) ? "teal" : "red"}" style="text-align:center">
@@ -1784,8 +1786,8 @@ function renderQuizRunner(review = null) {
     : order.map((i, d) => {
       const q = questions[i];
       return `
-      <div class="qblock">
-        <h4>${d + 1}. ${esc(q.q)}</h4>
+      <div class="qblock quiz-question">
+        <h4><span class="q-num">${d + 1}</span><span>${esc(q.q)}</span></h4>
         ${optionOrder[i].map((j, k) => {
           const opt = (q.options || [])[j];
           let cls = answers[i] === j ? "sel" : "";
@@ -1798,7 +1800,7 @@ function renderQuizRunner(review = null) {
             else if (j === correctIdx) cls = "right";
           }
           return `<div class="opt ${cls}" ${review ? "" : `data-action="quiz-opt" data-q="${i}" data-opt="${j}"`}>
-            <span>${"أبجد"[k] || k + 1}.</span><span>${esc(opt)}</span>
+            <span class="opt-letter">${"أبجد"[k] || k + 1}</span><span class="opt-text">${esc(opt)}</span>
             ${review && answers[i] === j ? `<span>${review.correct[i] ? "✅" : "❌"}</span>`
               : review && j === correctIdx ? `<span>✅ الإجابة الصحيحة</span>` : ""}
           </div>`;
@@ -1806,9 +1808,9 @@ function renderQuizRunner(review = null) {
         ${review && review.explanations?.[i]
           ? `<p style="color:var(--teal);line-height:1.9;margin-top:8px">💡 ${esc(review.explanations[i])}</p>` : ""}
       </div>`;}).join("")}
-    ${review
-      ? `<button class="btn btn-gold" data-action="close-modal" style="width:100%">إغلاق</button>`
-      : `<button class="btn btn-gold" data-action="quiz-submit" style="width:100%">تسليم الكويز وتصحيحه</button>`}`,
+    <div class="quiz-submitbar">${review
+      ? `<button class="btn btn-gold" data-action="close-modal">إغلاق</button>`
+      : `<span id="quiz-remaining">${answered === questions.length ? "أجبت عن كل الأسئلة — جاهز للتسليم" : `باقي ${questions.length - answered} سؤال بدون إجابة`}</span><button class="btn btn-gold" data-action="quiz-submit">تسليم الكويز وتصحيحه</button>`}</div></div>`,
   true);
 }
 async function submitQuiz(auto = false) {
@@ -2181,19 +2183,19 @@ async function viewDashboard() {
   const avgQuiz = attempts.length
     ? Math.round(attempts.reduce((s, a) => s + (a.percent || 0), 0) / attempts.length) : 0;
   return `
-  <section class="section" style="margin-top:26px">
+  <section class="section student-shell student-welcome" style="margin-top:26px">
     <h2>🎓 أهلاً، <span class="accent">${esc(profile?.name || user.email)}</span></h2>
     <p class="sub">${esc(user.email)}${profile?.acuId ? ` • الرقم الجامعي: ${esc(profile.acuId)}` : ""}
       ${isAdmin ? " • 👑 أدمن المنصة" : ""}</p>
     <p style="margin:6px 0 14px">${pushButton()}</p>
     ${isAdmin
-      ? `<div class="stats" style="justify-content:flex-start">
+      ? `<div class="stats student-stats">
           <div class="stat"><b>${courses.length}</b><span>كورس في المنصة</span></div>
           <div class="stat"><b>👑</b><span>أدمن المنصة — هذه الكورسات كورساتك، لا "مفعّلة عندك"</span></div>
         </div>
         <p class="sub">أنت الأدمن: افتح أي كورس أو محاضرة أو كويز للمعاينة في أي وقت،
           ومعاينتك لا تُحفظ كتقدم ولا تظهر في ترتيب المتفوقين.</p>`
-      : `<div class="stats" style="justify-content:flex-start">
+      : `<div class="stats student-stats">
           <div class="stat"><b>${myCourses.length}</b><span>كورس مفعّل</span></div>
           <div class="stat"><b>${doneCount}</b><span>محاضرة مكتملة</span></div>
           <div class="stat"><b>${attempts.length}</b><span>محاولة كويز</span></div>
@@ -2201,13 +2203,13 @@ async function viewDashboard() {
         </div>`}
   </section>
   ${continueRows.length ? `
-  <section class="section">
+  <section class="section student-shell">
     <h2>▶️ أكمل <span class="accent">من حيث توقفت</span></h2>
     <div class="list" style="margin-top:14px">
       ${continueRows.map((p) => {
         const hit = lectureTitle.get(p.lectureId);
         if (!hit) return "";
-        return `<div class="row"><div class="ic">🎬</div>
+        return `<div class="row continue-row"><div class="ic">🎬</div>
           <div class="meta"><b>${esc(hit.lecture.title)}</b>
             <span>${esc(hit.course.title)} • توقفت عند ${fmtClock(p.positionSeconds)} • ${p.percent || 0}%</span>
             <div class="progressbar"><i style="width:${p.percent || 0}%"></i></div></div>
@@ -2216,25 +2218,25 @@ async function viewDashboard() {
       }).join("")}
     </div>
   </section>` : ""}
-  <section class="section">
+  <section class="section student-shell">
     <h2>📚 كورساتي</h2>
     ${myCourses.length ? `<div class="cards" style="margin-top:14px">${myCourses.map((c) => {
         const content = contentCache.get(c.id);
         const pct = courseProgressPct(c.id, content?.lectures);
-        return `<article class="card">
-          <span class="badge">${esc(c.badge || "ترياق")}</span>
-          <h3>${esc(c.title)}</h3><p>${esc(c.description || "")}</p>
+        return `<article class="card my-course-card">
+          <div class="my-course-top"><span class="badge">${esc(c.badge || "ترياق")}</span><span class="progress-pct">${pct}%</span></div>
+          <h3>${esc(c.title)}</h3><p class="clamp">${esc(c.description || "")}</p>
           <div class="progressbar"><i style="width:${pct}%"></i></div>
-          <p style="margin-top:6px">إنجاز المحاضرات: ${pct}%</p>
+          <p class="progress-label">إنجاز المحاضرات: ${pct}%</p>
           <div class="foot"><button class="btn btn-gold btn-sm" data-action="open-course"
             data-id="${c.id}">دخول الكورس ←</button></div></article>`;
       }).join("")}</div>`
       : `<div class="empty"><span class="big">🎓</span>لسه ما فعّلتش أي كورس.
          <br><button class="btn btn-gold" data-action="redeem" data-id="" style="margin-top:12px">🔑 تفعيل بكود</button></div>`}
   </section>
-  <section class="section">
+  <section class="section student-shell">
     <h2>⚡ نتائج <span class="accent">الكويزات</span></h2>
-    ${attempts.length ? `<div class="panel tablewrap" style="margin-top:14px"><table>
+    ${attempts.length ? `<div class="panel tablewrap attempts-table" style="margin-top:14px"><table>
       <tr><th>الكويز</th><th>الدرجة</th><th>النسبة</th><th>التاريخ</th></tr>
       ${attempts.slice(0, 50).map((a) => `<tr><td>${esc(a.quizTitle || "كويز")}</td>
         <td>${a.score} / ${a.total}</td><td>${a.percent}%</td><td>${fmtDate(a.createdAt)}</td></tr>`).join("")}
@@ -2264,8 +2266,8 @@ async function viewCourse(courseId) {
   const pct = courseProgressPct(course.id, content.lectures);
   const packages = await queryDocs("packages",
     [fb.api.fs.where("courseId", "==", course.id)]).catch(() => []);
-  const tabBtn = (id, label) => `<button data-action="course-tab" data-tab="${id}"
-    class="${courseTab === id ? "active" : ""}">${label}</button>`;
+  const tabBtn = (id, label, count) => `<button data-action="course-tab" data-tab="${id}"
+    class="${courseTab === id ? "active" : ""}">${label}<span class="tab-count">${count}</span></button>`;
   const packagesHtml = packages.length && !access ? `<div class="panel" style="margin-bottom:18px">
     <h3 style="margin-bottom:10px">📦 باقات المحاضرات — اشترك في اللي يناسبك</h3>
     ${packages.map((p) => {
@@ -2287,11 +2289,11 @@ async function viewCourse(courseId) {
       <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
         data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك بالدفع${course.price ? ` — ${course.price} جنيه` : ""}</button></div>`;
   } else if (courseTab === "lectures") {
-    body = content.lectures.length ? `<div class="list">${content.lectures.map((l) => {
+    body = content.lectures.length ? `<div class="list lecture-list">${content.lectures.map((l, lectureIndex) => {
       const p = progress.get(l.id);
       const ok = hasLectureAccess(l, course);
       const chapterOk = l.chapter && chapterEnrollments.has(`${course.id}::${l.chapter}`);
-      return `<div class="row"><div class="ic">🎬</div>
+      return `<div class="row lecture-row ${p?.completed ? "is-done" : ok ? "" : "is-locked"}"><div class="ic lecture-index">${p?.completed ? "✅" : lectureIndex + 1}</div>
         <div class="meta"><b>${esc(l.title)}</b>
           <span>${l.youtubeId ? "▶️ يوتيوب • " : (l.driveId||l.driveUrl) ? "📁 درايف • " : ""}${esc(l.chapter || "")}${l.duration ? ` • ⏱️ ${esc(l.duration)}` : ""}
           ${p?.completed ? " • ✅ مكتملة" : p ? ` • تقدمك ${p.percent || 0}%` : ""}
@@ -2316,8 +2318,8 @@ async function viewCourse(courseId) {
           style="margin-top:14px">🔑 تفعيل بكود</button>
         <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
           data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك</button></div>`;
-    } else body = content.files.length ? `<div class="list">${content.files.map((f) => `
-      <div class="row"><div class="ic">📁</div>
+    } else body = content.files.length ? `<div class="list file-list">${content.files.map((f) => `
+      <div class="row file-row"><div class="ic">📁</div>
         <div class="meta"><b>${esc(f.title)}</b>
           <span>${esc(f.category || "")}${f.fileName ? ` • ${esc(f.fileName)}` : ""} ${fmtSize(f.sizeBytes)}</span></div>
         <button class="btn btn-emerald btn-sm" data-action="open-file"
@@ -2331,12 +2333,12 @@ async function viewCourse(courseId) {
           style="margin-top:14px">🔑 تفعيل بكود</button>
         <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
           data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك</button></div>`;
-    } else body = content.quizzes.length ? `<div class="list">${content.quizzes.map((q) => {
+    } else body = content.quizzes.length ? `<div class="list quiz-list">${content.quizzes.map((q) => {
       const mine = attempts.filter((a) => a.quizId === q.id);
       const best = mine.length ? Math.max(...mine.map((a) => a.percent || 0)) : null;
       const maxAttempts = q.maxAttempts ?? 0;
       const exhausted = !isAdmin && maxAttempts > 0 && mine.length >= maxAttempts;
-      return `<div class="row"><div class="ic">⚡</div>
+      return `<div class="row quiz-row ${best !== null ? "has-result" : ""}"><div class="ic">⚡</div>
         <div class="meta"><b>${esc(q.title)} ${q.isFinal ? `<span class="badge">🏆 امتحان نهائي</span>` : ""}</b>
           <span>${(q.questions || []).length} سؤال${q.duration ? ` • ⏱️ ${q.duration} دقيقة` : ""}
           ${best !== null ? ` • أفضل نتيجة: ${best}%` : ""}
@@ -2349,8 +2351,8 @@ async function viewCourse(courseId) {
       : `<div class="empty"><span class="big">⚡</span>لا توجد كويزات منشورة بعد في هذا الكورس.</div>`;
   }
   return `
-  <section class="section" style="margin-top:26px">
-    <a href="#/courses">← كل الكورسات</a>
+  <section class="section course-shell" style="margin-top:26px">
+    <a class="course-back" href="#/courses">← كل الكورسات</a>
     <div style="margin-top:12px">
       <span class="badge">${esc(course.badge || "ترياق")}</span>
       ${course.accessType === "open" ? `<span class="badge open">مفتوح للجميع</span>`
@@ -2359,13 +2361,13 @@ async function viewCourse(courseId) {
     </div>
     <h2 style="margin-top:10px">${esc(course.title)}</h2>
     <p class="sub">${esc(course.description || "")}</p>
-    ${access ? `<div class="panel" style="margin-bottom:18px">
-      <b>تقدمك في الكورس: ${pct}%</b>
+    ${access ? `<div class="panel course-progress-panel" style="margin-bottom:18px">
+      <div class="course-progress-head"><b>تقدمك في الكورس</b><span class="progress-pct">${pct}%</span></div>
       <div class="progressbar"><i style="width:${pct}%"></i></div>
       <p style="color:var(--muted);margin-top:8px">${content.lectures.length} محاضرة •
         ${content.files.length} ملف • ${content.quizzes.length} كويز</p></div>
-    <div class="tabs">${tabBtn("lectures", "🎬 المحاضرات")}${tabBtn("files", "📁 الملفات")}${tabBtn("quizzes", "⚡ الكويزات")}</div>`
-    : `<div class="panel" style="margin-bottom:18px">
+    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", content.files.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`
+    : `<div class="panel course-progress-panel course-preview-panel" style="margin-bottom:18px">
       <b>👁️ معاينة الكورس</b>
       <p style="color:var(--muted);margin-top:8px;line-height:1.9">
         دي معاينة بس — شوف محتوى الكورس، وكل حاجة مقفولة 🔒 لحد ما تشترك.</p>
@@ -2375,7 +2377,7 @@ async function viewCourse(courseId) {
         <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
           data-id="${course.id}" data-course="${course.id}">💳 اشترك${course.price ? ` — ${course.price} جنيه` : ""}</button>
       </div></div>
-    <div class="tabs">${tabBtn("lectures", "🎬 المحاضرات")}${tabBtn("files", "📁 الملفات")}${tabBtn("quizzes", "⚡ الكويزات")}</div>`}
+    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", content.files.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`}
     ${packagesHtml}
     ${body}
   </section>`;
@@ -3633,6 +3635,13 @@ document.addEventListener("click", async (e) => {
     quizRun.answers[Number(el.dataset.q)] = Number(el.dataset.opt);
     el.parentElement.querySelectorAll(".opt").forEach((o) => o.classList.remove("sel"));
     el.classList.add("sel");
+    const total = quizRun.answers.length;
+    const done = quizRun.answers.filter((a) => a >= 0).length;
+    const label = $("quiz-answered"), bar = $("quiz-answered-bar"), rem = $("quiz-remaining");
+    if (label) label.textContent = `${done} من ${total} سؤال`;
+    if (bar) bar.style.width = `${total ? Math.round(done / total * 100) : 0}%`;
+    if (rem) rem.textContent = done === total ? "أجبت عن كل الأسئلة — جاهز للتسليم" : `باقي ${total - done} سؤال بدون إجابة`;
+    el.closest(".qblock")?.classList.add("answered");
   }
   else if (action === "quiz-submit") submitQuiz(false);
   else if (action === "admin-tab") { adminTab = el.dataset.tab; render(); }
