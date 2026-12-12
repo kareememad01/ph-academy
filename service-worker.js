@@ -1,15 +1,14 @@
 /* Teryaq (منصة ترياق) service worker: cache ONLY the static app shell.
  * Never cache Firebase Auth/Firestore responses or private media. */
-const CACHE = "teryaq-shell-v38";
+const CACHE = "teryaq-shell-v41";
 const SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./assets/app.js",
   "./assets/professional.css",
-  "./assets/logo.jpg",
+  "./assets/teryaq-logo-320.jpg",
   "./assets/icon-192.png",
-  "./assets/icon-512.png",
   "./firebase-config.js",
 ];
 
