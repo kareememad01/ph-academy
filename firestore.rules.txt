@@ -142,7 +142,19 @@ service cloud.firestore {
     }
 
     match /enrollments/{enrollmentDocId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      // IMPORTANT: redemption reads the student's enrollment doc inside the
+      // transaction BEFORE it exists. A read rule that only checks
+      // resource.data.uid errors on a missing doc (resource == null) and
+      // Firestore denies the get with "Missing or insufficient
+      // permissions", so no new student could ever redeem a code.
+      // Allow getting a non-existent doc only under the caller's own
+      // uid-prefixed ID; list stays owner/admin only.
+      allow get: if isAdmin()
+        || (signedIn() && resource == null
+            && enrollmentDocId.split('_')[0] == request.auth.uid)
+        || (signedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid);
       // Self-enrolment: (a) open courses, or (b) activation-code redemption
       // in the SAME transaction that increments the code's usedCount by 1.
       // getAfter() sees the post-transaction code doc, so an enrollment
@@ -170,7 +182,35 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount
                      == get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount + 1)
             ));
-      allow update, delete: if isAdmin();
+      // Self re-activation: an existing but inactive/expired enrollment
+      // doc makes tx.set() an UPDATE, not a create. Allow the owner to
+      // reactivate it only under the same conditions as create (valid
+      // code consumed +1 in the same transaction, or an open course).
+      allow update: if isAdmin()
+        || (signedIn()
+            && resource.data.uid == request.auth.uid
+            && enrollmentDocId == enrollmentId(request.resource.data.courseId)
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.courseId == resource.data.courseId
+            && request.resource.data.status == 'active'
+            && request.resource.data.keys().hasOnly(
+                 ['uid', 'courseId', 'status', 'source', 'codeHash',
+                  'createdAt', 'updatedAt'])
+            && (
+              (request.resource.data.source == 'open_course'
+                && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.accessType == 'open'
+                && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.published == true)
+              || (request.resource.data.source == 'activation_code'
+                && request.resource.data.codeHash is string
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.courseId == request.resource.data.courseId
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.active == true
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.expiresAt > request.time
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount
+                     < get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.maxUses
+                && getAfter(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount
+                     == get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount + 1)
+            ));
+      allow delete: if isAdmin();
     }
 
     // Activation codes: doc ID = SHA-256(normalized code). Plaintext is
