@@ -971,3 +971,107 @@ table tr:hover td{background:#eff8ff}
 .external-exam-actions .btn{flex:1;min-width:220px;text-align:center}
 @media(max-width:760px){.external-exam-frame{height:68vh;border-radius:16px}
   .external-exam-actions .btn{min-width:0;width:100%}}
+
+/* ===== Bassthalk patterns, Teryaq blue medical identity =====
+   Floating pill header (search + login/signup), one-CTA hero with a
+   highlighted keyword, alternating blue/white bands, subject carousel
+   gradient cards, course price/free badges, 5 steps, support pill.
+   Light: no blur on mobile, no infinite animation added. */
+header{position:sticky;top:10px;z-index:60;background:transparent;border-bottom:0;
+  backdrop-filter:none;padding-inline:12px}
+.hbar{max-width:1180px;margin:0 auto;padding:8px 10px 8px 16px;gap:10px;flex-wrap:wrap;
+  background:rgba(255,255,255,.97);border:1.5px solid rgba(2,132,199,.28);
+  border-radius:999px;box-shadow:0 16px 42px rgba(3,47,73,.16)}
+.hbar .brand img{width:44px;height:44px}
+.hbar .brand b{font-size:1.12rem}
+.hbar .brand small{font-size:.68rem}
+.header-search{flex:1 1 220px;max-width:380px;margin-inline-start:auto;display:flex;align-items:center;
+  background:#f0f9ff;border:1.5px solid rgba(2,132,199,.30);border-radius:999px;padding:3px}
+.header-search input{flex:1;min-width:0;border:0;background:transparent;outline:none;
+  padding:8px 14px;font-size:.95rem;color:var(--text)}
+.header-search button{flex:none;width:38px;height:38px;border:0;border-radius:50%;display:grid;place-items:center;
+  background:linear-gradient(135deg,#0369a1,#06b6d4);color:#fff}
+.header-search button svg{width:19px;height:19px}
+.header-search:focus-within{border-color:#06b6d4;box-shadow:0 0 0 3px rgba(34,211,238,.22)}
+.header-auth{display:flex;gap:8px;align-items:center;flex:none}
+.header-auth .btn{min-height:42px;padding-inline:18px}
+.hbar .theme-btn,.hbar .menu-btn{flex:none}
+@media(max-width:860px){
+  header{top:8px;padding-inline:8px}
+  .hbar{border-radius:28px;padding:10px 12px}
+  .hbar .brand small{display:none}
+  .header-search{order:5;flex-basis:100%;max-width:none;margin-inline-start:0}
+  .header-auth{margin-inline-start:auto}
+  .header-auth .btn{padding-inline:13px;font-size:.88rem}
+}
+@media(max-width:430px){
+  .hbar .brand b{font-size:1rem}
+  .header-auth .btn-ghost{display:none}
+}
+
+/* Hero: single CTA + highlighted keyword */
+.hl-keyword{position:relative;display:inline-block;color:#7dd3fc;padding-inline:.12em;
+  background:linear-gradient(transparent 62%,rgba(34,211,238,.45) 62%,rgba(34,211,238,.45) 92%,transparent 92%);
+  border-radius:.18em}
+.hero-cta{min-height:56px;padding-inline:34px;font-size:1.08rem}
+
+/* Alternating full-bleed bands */
+.band{width:100vw;margin-top:0;margin-inline:calc(50% - 50vw);
+  padding:48px max(16px,calc(50vw - 574px)) 54px}
+.band-white{background:#fff}
+.band-blue{background:linear-gradient(180deg,#e0f2fe,#f0f9ff)}
+.band-deep{background:radial-gradient(640px 300px at 88% -10%,rgba(34,211,238,.40),transparent 62%),
+  linear-gradient(150deg,#041e33,#073763 58%,#075985);color:#f2faff}
+.band-deep .section-head h2{color:#fff}
+.band-deep .section-head .sub{color:#bae6fd}
+.band-deep .badge{background:rgba(255,255,255,.14);color:#cffafe;border-color:rgba(186,230,253,.5)}
+.steps-band .steps{position:relative}
+.steps-band .step{background:rgba(255,255,255,.97);border-color:rgba(186,230,253,.7);
+  box-shadow:0 18px 40px rgba(4,30,51,.28)}
+@media(min-width:900px){
+  .steps-band .steps{grid-template-columns:repeat(5,1fr)}
+  .steps-band .steps::before{content:"";position:absolute;top:44px;inset-inline:8%;
+    border-top:2px dashed rgba(125,211,252,.55)}
+  .steps-band .step{position:relative}
+}
+@media(max-width:640px){.band{padding-block:38px 44px}}
+
+/* Subject carousel: blue gradient cards */
+.subject-carousel .subject-card{flex:0 0 min(250px,76vw);scroll-snap-align:start;
+  display:flex;flex-direction:column;align-items:flex-start;gap:8px;text-align:start;
+  padding:24px 22px;border:0;border-radius:26px;color:#fff;cursor:pointer;
+  box-shadow:0 20px 44px rgba(3,47,73,.26);transition:transform .25s ease,box-shadow .25s ease}
+.subject-card:hover{transform:translateY(-4px);box-shadow:0 26px 54px rgba(3,47,73,.34)}
+.subject-card.tone-0{background:linear-gradient(145deg,#082f49,#0369a1 60%,#0891b2)}
+.subject-card.tone-1{background:linear-gradient(145deg,#075985,#0284c7 58%,#22d3ee)}
+.subject-card.tone-2{background:linear-gradient(145deg,#0c4a6e,#0891b2 58%,#2dd4bf)}
+.subject-ic{width:58px;height:58px;display:grid;place-items:center;border-radius:18px;
+  background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1px rgba(255,255,255,.35);font-size:1.6rem}
+.subject-ic .ui-icon{margin:0;color:#fff}
+.subject-ic .ui-icon svg{width:29px;height:29px}
+.subject-card b{font-family:var(--font-head);font-size:1.22rem;line-height:1.5}
+.subject-card small{color:#e0f2fe;font-weight:600;line-height:1.75;min-height:3.4em}
+.subject-go{margin-top:auto;font-family:var(--font-head);font-weight:800;color:#cffafe}
+.carousel{scrollbar-width:none}
+.carousel::-webkit-scrollbar{display:none}
+
+/* Course cards in carousel + price/free badge */
+.course-carousel .card{flex:0 0 min(320px,84vw);scroll-snap-align:start;display:flex;flex-direction:column}
+.course-carousel .cbody{display:flex;flex-direction:column;flex:1}
+.course-carousel .foot{margin-top:auto;padding-top:16px}
+.cover-price{position:absolute;top:12px;inset-inline-end:12px;z-index:2;
+  padding:5px 14px;border-radius:999px;background:#fff;color:#075985;
+  font-family:var(--font-head);font-weight:900;box-shadow:0 10px 24px rgba(4,30,51,.28)}
+.cover-price small{font-size:.75rem;color:#527086}
+.cover-price.free{background:linear-gradient(135deg,#059669,#10b981);color:#fff}
+
+/* Support pill */
+.support-fab{width:auto;height:54px;border-radius:999px;padding-inline:20px 14px;gap:10px;
+  font-family:var(--font-head);font-weight:900;font-size:1rem}
+.support-fab svg{flex:none}
+@media(prefers-reduced-motion:reduce){
+  .subject-card{transition:none}
+  .subject-card:hover{transform:none}
+}
+.course-tabs{top:92px}
+@media(max-width:860px){.course-tabs{top:158px}}

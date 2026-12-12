@@ -2165,6 +2165,12 @@ function renderNav() {
     `<button data-action="nav" data-nav="${name}" data-hash="${hash}"
        class="${route.name === name || (name === "home" && route.name === "home") ? "active" : ""}">${label}</button>`
   ).join("");
+  const ha = $("header-auth");
+  if (ha) ha.innerHTML = user
+    ? `<button class="btn btn-ghost btn-sm" data-action="nav" data-nav="dashboard" data-hash="#/dashboard">لوحتي</button>
+       <button class="btn btn-gold btn-sm" data-action="nav" data-nav="logout" data-hash="">خروج</button>`
+    : `<button class="btn btn-ghost btn-sm" data-action="auth" data-tab="login">تسجيل الدخول</button>
+       <button class="btn btn-gold btn-sm" data-action="auth" data-tab="register">حساب جديد</button>`;
 }
 
 function courseCard(course) {
@@ -2176,6 +2182,9 @@ function courseCard(course) {
         ? `<img loading="lazy" decoding="async" class="cover-img" src="${course.coverImage}" alt="${esc(course.title)}">`
         : `<img src="./assets/teryaq-logo-320.jpg" width="172" height="172" loading="lazy" decoding="async" alt="منصة ترياق">`}
       <span class="cover-badge badge">${esc(course.badge || "ترياق")}</span>
+      ${course.price
+        ? `<span class="cover-price">${course.price} <small>جنيه</small></span>`
+        : `<span class="cover-price free">مجاني</span>`}
     </div>
     <div class="cbody">
     ${course.accessType === "open"
@@ -2198,7 +2207,11 @@ function courseCard(course) {
     <div class="foot">
       ${access
         ? `<button class="btn btn-gold btn-sm" data-action="open-course" data-id="${course.id}">دخول الكورس ←</button>`
-        : `<button class="btn btn-gold btn-sm" data-action="redeem" data-id="${course.id}">🔑 تفعيل بكود</button>
+        : `${course.price
+            ? `<button class="btn btn-emerald btn-sm" data-action="pay-subscribe" data-kind="course"
+                 data-id="${course.id}" data-course="${course.id}">اشترك الآن — ${course.price} جنيه</button>`
+            : ""}
+           <button class="btn btn-ghost btn-sm" data-action="redeem" data-id="${course.id}">🔑 تفعيل بكود</button>
            <button class="btn btn-ghost btn-sm" data-action="open-course" data-id="${course.id}">معاينة</button>`}
     </div>
     </div>
@@ -2222,14 +2235,12 @@ function viewHome() {
   <section class="hero hero-split">
     <div class="hero-copy">
       <span class="hero-eyebrow">🎓 منصة عربية متخصصة في التعليم الصيدلاني</span>
-      <h1>طوّر مستقبلك<br><span class="grad">في مجال الصيدلة</span></h1>
+      <h1>طوّر مستقبلك في<br><span class="hl-keyword">الصيدلة</span></h1>
       <p>منصة ترياق بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بمحاضرات وملفات وكويزات وتقدم محفوظ على كل أجهزتك.</p>
       <div class="cta">
         ${user
-          ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">📚 استكشف الكورسات</button>
-             <button class="btn btn-ghost" data-action="nav" data-nav="dashboard" data-hash="#/dashboard">🎓 لوحتي التعليمية</button>`
-          : `<button class="btn btn-gold" data-action="auth" data-tab="register">🎓 ابدأ مجانًا</button>
-             <button class="btn btn-ghost" data-action="auth" data-tab="login">🔐 تسجيل الدخول</button>`}
+          ? `<button class="btn btn-gold hero-cta" data-action="nav" data-nav="courses" data-hash="#/courses">📚 استكشف الكورسات ←</button>`
+          : `<button class="btn btn-gold hero-cta" data-action="auth" data-tab="register">🎓 ابدأ مجانًا ←</button>`}
       </div>
       <div class="stats hero-stats">
         <div class="stat"><b>${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
@@ -2256,15 +2267,25 @@ function viewHome() {
     ? `<div class="notice" style="margin-top:26px">👑 <b>حساب الأدمن:</b> أكّد بريدك الإلكتروني من رابط التأكيد
        الذي أرسلناه إلى ${esc(ADMIN_EMAIL)}، ثم سجّل خروج ودخول لفتح لوحة الأدمن وصلاحيات الرفع والإدارة.
        <button class="btn btn-gold btn-sm" data-action="resend-verify" style="margin-inline-start:10px">إعادة إرسال رابط التأكيد</button></div>` : ""}
-  <section class="section landing-cats">
-    <div class="cat-strip">
-      ${LANDING_CATEGORIES.map(([ic, name, desc]) => `
-        <button class="cat-item" data-action="nav" data-nav="courses" data-hash="#/courses" title="${esc(desc)}">
-          <span class="cat-ic">${ic}</span><span>${esc(name)}</span>
+  <section class="section band band-white landing-cats">
+    <div class="section-head"><div>
+      <span class="badge">المواد</span>
+      <h2>تصفح حسب <span class="accent">المادة</span></h2>
+    </div></div>
+    <div class="carousel-wrap">
+      <button class="car-btn prev" data-action="car-scroll" data-target="subjects-carousel" data-dir="1" aria-label="السابق">›</button>
+      <div class="carousel subject-carousel" id="subjects-carousel">
+      ${LANDING_CATEGORIES.map(([ic, name, desc], i) => `
+        <button class="subject-card tone-${i % 3}" data-action="nav" data-nav="courses" data-hash="#/courses">
+          <span class="subject-ic">${ic}</span>
+          <b>${esc(name)}</b><small>${esc(desc)}</small>
+          <span class="subject-go">تصفح الكورسات ←</span>
         </button>`).join("")}
+      </div>
+      <button class="car-btn next" data-action="car-scroll" data-target="subjects-carousel" data-dir="-1" aria-label="التالي">‹</button>
     </div>
   </section>
-  <section class="section">
+  <section class="section band band-blue">
     <div class="section-head">
       <div>
         <span class="badge">كورسات مميزة</span>
@@ -2274,8 +2295,14 @@ function viewHome() {
       <button class="btn btn-ghost btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">عرض الكل ←</button>
     </div>
     ${featured.length
-      ? `<div class="cards featured-grid">${featured.map(courseCard).join("")}</div>`
-      : `<div class="cards featured-grid">
+      ? `<div class="carousel-wrap">
+      <button class="car-btn prev" data-action="car-scroll" data-target="courses-carousel" data-dir="1" aria-label="السابق">›</button>
+      <div class="carousel course-carousel" id="courses-carousel">${featured.map(courseCard).join("")}</div>
+      <button class="car-btn next" data-action="car-scroll" data-target="courses-carousel" data-dir="-1" aria-label="التالي">‹</button>
+    </div>`
+      : `<div class="carousel-wrap">
+      <button class="car-btn prev" data-action="car-scroll" data-target="courses-carousel" data-dir="1" aria-label="السابق">›</button>
+      <div class="carousel course-carousel" id="courses-carousel">
           ${LANDING_CATEGORIES.slice(0, 4).map(([ic, name, desc], i) => `
           <article class="card showcase-card">
             <div class="course-cover showcase-cover">
@@ -2295,13 +2322,15 @@ function viewHome() {
               </div>
             </div>
           </article>`).join("")}
-        </div>
+      </div>
+      <button class="car-btn next" data-action="car-scroll" data-target="courses-carousel" data-dir="-1" aria-label="التالي">‹</button>
+    </div>
         <p class="sub" style="margin-top:14px">${user
           ? "لا توجد كورسات منشورة بعد — قريباً بإذن الله."
           : "سجّل حسابك عشان تشوف الكورسات المتاحة وأسعارها وتفعّل اشتراكك."}</p>`}
   </section>
   ${user ? `
-  <section class="section">
+  <section class="section band band-white">
     <h2>🔑 تفعيل كورس <span class="accent">بكود الاشتراك</span></h2>
     <p class="sub">استلمت كود تفعيل؟ فعّله هنا وسيُفتح الكورس على حسابك في كل أجهزتك.</p>
     <div class="panel toolbar" style="margin:0">
@@ -2310,7 +2339,7 @@ function viewHome() {
       <button class="btn btn-gold" data-action="home-redeem">تفعيل الكورس</button>
     </div>
   </section>
-  <section class="section">
+  <section class="section band band-blue">
     <div class="section-head">
       <div><span class="badge">باقات</span>
       <h2>باقات <span class="accent">المحاضرات</span></h2>
@@ -2344,7 +2373,7 @@ function viewHome() {
     </article>`;}).join("")}</div>`
       : `<div class="empty"><span class="big">📦</span>لا يوجد باقات حاليا.</div>`}
   </section>` : ""}
-  <section class="section">
+  <section class="section band band-deep steps-band">
     <div class="section-head"><div>
       <span class="badge">إزاي بنشتغل</span>
       <h2>إزاي <span class="accent">منصة ترياق</span> بتشتغل؟</h2>
@@ -2358,7 +2387,7 @@ function viewHome() {
       <div class="step"><div class="num">5</div><b>اسأل ونافس</b><p>اسأل تحت كل محاضرة ونافس في ترتيب المتفوقين.</p></div>
     </div>
   </section>
-  <section class="section pro-pricing">
+  <section class="section band band-white pro-pricing">
     <div class="section-head"><div>
       <span class="badge">خطط الاشتراك</span>
       <h2>خطط مرنة <span class="accent">تناسب الجميع</span></h2>
@@ -2382,7 +2411,7 @@ function viewHome() {
       <button class="btn btn-ghost btn-sm" data-action="copy-payment-number" data-number="${CONTACT_PHONE}">📋 نسخ الرقم</button>،
       أو فعّل بكود اشتراك — والتفعيل بيوصلك على حسابك مباشرة.</p>
   </section>
-  <section class="section pro-faq">
+  <section class="section band band-blue pro-faq">
     <div class="section-head"><div>
       <span class="badge">الأسئلة الشائعة</span>
       <h2>أسئلة <span class="accent">شائعة</span></h2>
@@ -2392,7 +2421,7 @@ function viewHome() {
     <details><summary>أفعّل اشتراكي إزاي؟</summary><p>بكود تفعيل من خانة التفعيل في الرئيسية، أو بالدفع إنستا باي / فودافون كاش من صفحة الكورس.</p></details>
     <details><summary>أقدر أجرب قبل ما أشتري؟</summary><p>الكورسات المفتوحة متاحة مباشرة، وأي كورس مقفول تقدر تشوف محتواه وعناوين محاضراته قبل الاشتراك.</p></details>
   </section>
-  <section class="section" id="contact">
+  <section class="section band band-white" id="contact">
     <div class="section-head"><div>
       <span class="badge">تواصل معنا</span>
       <h2>تواصل <span class="accent">معنا</span></h2>
@@ -4236,8 +4265,9 @@ document.addEventListener("click", async (e) => {
     render();
   }
   else if (action === "car-scroll") {
-    const car = $("courses-carousel");
-    if (car) car.scrollBy({ left: Number(el.dataset.dir || 1) * -340, behavior: "smooth" });
+    const car = $(el.dataset.target || "courses-carousel");
+    if (car) car.scrollBy({ left: Number(el.dataset.dir || 1) * -340,
+      behavior: uxReducedMotion() ? "auto" : "smooth" });
   }
   else if (action === "manage-course") { openCourseManage(el.dataset.id); }
   else if (action === "manage-codes") {
@@ -4283,6 +4313,12 @@ document.addEventListener("click", async (e) => {
 });
 
 /* ---------------- boot ---------------- */
+$("header-search-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  catalogFilter.q = $("header-search")?.value.trim() || "";
+  if (user) go("#/courses");
+  else { openAuth("login"); toast("سجّل دخولك عشان تشوف نتائج البحث في الكورسات"); }
+});
 parseRoute();
 renderNav();
 if ("serviceWorker" in navigator) {
