@@ -1459,6 +1459,7 @@ async function logout() {
  * both halves with getAfter(); neither can happen alone.
  */
 async function redeemActivationCode(code, expectedCourseId = "") {
+  if (!user) throw new Error("سجّل دخولك أولاً ثم فعّل الكود");
   const { doc, runTransaction, serverTimestamp } = fb.api.fs;
   const hash = await codeHashOf(code);
   const codeRef = doc(fb.db, "activationCodes", hash);
@@ -1486,6 +1487,11 @@ async function redeemActivationCode(code, expectedCourseId = "") {
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
     return { alreadyEnrolled: false, courseId: data.courseId };
+  }).catch((err) => {
+    if (err?.code === "permission-denied") {
+      throw new Error("تعذر تفعيل الكود بسبب الصلاحيات — تأكد أنك مسجل دخولك وحاول مرة أخرى");
+    }
+    throw err;
   });
 }
 
