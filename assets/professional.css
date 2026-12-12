@@ -398,3 +398,83 @@ html[data-theme="medical"] .theme-opt.active{border-color:#0284c7;background:#e0
 .pay-number b{font-size:1.35rem;letter-spacing:1px;color:var(--gold2)}
 .pay-methods{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 @media(max-width:640px){.contact-actions,.contact-actions .btn{width:100%}}
+
+/* ===== Teryaq landing reorder — reference layout, blue medical identity =====
+   hero split → categories strip → featured course cards → pricing → FAQ → contact */
+.hero-split{display:grid;grid-template-columns:1.05fr .95fr;gap:36px;align-items:center;
+  text-align:start;padding:56px 44px}
+.hero-copy h1{margin-top:18px}
+.hero-copy p{margin:16px 0 26px}
+.hero-copy .cta{justify-content:flex-start}
+.hero-eyebrow{display:inline-flex;align-items:center;gap:8px;padding:8px 18px;border-radius:999px;
+  background:rgba(255,255,255,.12);border:1px solid rgba(186,230,253,.5);
+  color:#cffafe;font-weight:700;font-size:.92rem}
+.hero-stats{justify-content:flex-start;margin-top:34px}
+.hero-visual{position:relative;min-height:380px;display:grid;place-items:center}
+.hero-visual .logo-orbit{width:min(300px,72vw)}
+.hero-chip{position:absolute;z-index:3;display:flex;align-items:center;gap:12px;
+  background:rgba(255,255,255,.96);color:#0b2239;border-radius:18px;padding:12px 16px;
+  box-shadow:0 18px 42px rgba(4,30,51,.32);border:1px solid rgba(186,230,253,.8);
+  animation:float 5s ease-in-out infinite;max-width:240px}
+.hero-chip b{display:block;font-size:.95rem;line-height:1.5}
+.hero-chip small{color:#527086;font-weight:600}
+.chip-ic{width:46px;height:46px;flex:none;display:grid;place-items:center;font-size:1.35rem;
+  border-radius:14px;background:linear-gradient(135deg,#e0f2fe,#cffafe);border:1px solid rgba(2,132,199,.3)}
+.chip-a{top:6%;inset-inline-start:-2%}
+.chip-b{bottom:16%;inset-inline-end:-2%;animation-delay:1.2s}
+.chip-c{bottom:-2%;inset-inline-start:8%;animation-delay:2.1s}
+
+.landing-cats{margin-top:30px}
+.cat-strip{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;background:var(--surface);
+  border:1px solid var(--line);border-radius:26px;padding:20px 14px;box-shadow:var(--shadow-md)}
+.cat-item{display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 6px;
+  background:transparent;border:1px solid transparent;border-radius:18px;color:var(--text);
+  font-family:var(--font);font-weight:800;font-size:.98rem;transition:.22s}
+.cat-item:hover{background:var(--surface2);border-color:var(--line);transform:translateY(-3px)}
+.cat-ic{width:62px;height:62px;display:grid;place-items:center;font-size:1.7rem;border-radius:50%;
+  background:linear-gradient(145deg,#e0f2fe,#cffafe);border:1px solid rgba(2,132,199,.32);
+  box-shadow:inset 0 0 0 5px rgba(255,255,255,.65),0 10px 22px rgba(2,132,199,.16)}
+html[data-theme="medical"] .cat-ic{background:linear-gradient(145deg,#e0f2fe,#cffafe)}
+
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:8px}
+.section-head h2{font-family:var(--font-head);font-size:var(--fs-2xl);line-height:1.45;margin:10px 0 4px}
+.section-head h2 .accent{color:var(--teal)}
+.section-head .sub{margin-bottom:6px}
+.featured-grid{grid-template-columns:repeat(auto-fill,minmax(262px,1fr))}
+.card-meta{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;color:var(--muted);
+  font-size:.86rem;font-weight:700}
+.price-row{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-top:16px;padding-top:14px;border-top:1px dashed var(--line)}
+.course-price small{font-size:.82rem;font-weight:800;color:var(--muted)}
+.price-arrow{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:50%;
+  background:var(--grad-accent);color:#fff;font-size:1.15rem;font-weight:900;
+  box-shadow:var(--shadow-gold)}
+.showcase-cover{height:168px}
+.showcase-ic{position:relative;z-index:1;width:92px;height:92px;display:grid;place-items:center;
+  font-size:2.7rem;border-radius:28px;background:rgba(255,255,255,.14);
+  border:1px solid rgba(186,230,253,.55);backdrop-filter:blur(6px);
+  box-shadow:0 18px 40px rgba(4,30,51,.35)}
+.pricing-grid{align-items:stretch}
+.plan-feats{list-style:none;margin:14px 0 4px;display:flex;flex-direction:column;gap:9px;
+  color:var(--muted);font-weight:600}
+.plan-feats li::before{content:"✓ ";color:var(--teal);font-weight:900}
+.cta-banner{margin-top:26px;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;
+  padding:34px;border-radius:30px;color:#f2faff;border:1px solid rgba(103,232,249,.5);
+  background:radial-gradient(520px 240px at 90% -20%,rgba(34,211,238,.45),transparent 62%),
+    linear-gradient(150deg,#041e33,#073763 55%,#075985);
+  box-shadow:0 28px 64px rgba(4,30,51,.30)}
+.cta-banner h3{font-family:var(--font-head);font-size:1.7rem;color:#fff;margin-bottom:6px}
+.cta-banner p{color:rgba(235,248,255,.88);font-weight:600}
+@media(max-width:900px){
+  .hero-split{grid-template-columns:1fr;padding:42px 22px 36px;text-align:center}
+  .hero-copy p{margin-inline:auto}.hero-copy .cta,.hero-stats{justify-content:center}
+  .hero-visual{min-height:330px;margin-top:8px}
+  .cat-strip{grid-template-columns:repeat(3,1fr)}
+  .chip-a{inset-inline-start:0}.chip-b{inset-inline-end:0}
+}
+@media(max-width:560px){
+  .cat-strip{grid-template-columns:repeat(2,1fr);padding:14px 10px}
+  .hero-chip{max-width:200px;padding:10px 12px}.hero-chip small{display:none}
+  .chip-c{display:none}.cta-banner{padding:26px 20px}
+  .section-head{align-items:flex-start}
+}

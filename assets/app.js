@@ -1654,8 +1654,15 @@ function courseCard(course) {
     ${isAdmin && course.published !== true ? `<span class="badge lock">غير منشور</span>` : ""}
     <h3>${esc(course.title)}</h3>
     <p class="clamp">${esc(course.description || "")}</p>
-    ${course.price ? `<div class="course-price" style="margin-top:10px">${course.price} جنيه</div>`
-      : `<div style="margin-top:10px"><span class="badge teal">كورس مجاني</span></div>`}
+    <div class="card-meta">
+      <span>🎬 محاضرات وملفات</span><span>⚡ كويزات</span>
+      <span>📈 تقدم محفوظ</span>
+    </div>
+    <div class="price-row">
+      ${course.price ? `<span class="course-price">${course.price} <small>جنيه</small></span>`
+        : `<span class="badge teal">كورس مجاني</span>`}
+      <span class="price-arrow" aria-hidden="true">←</span>
+    </div>
     <div class="foot">
       ${access
         ? `<button class="btn btn-gold btn-sm" data-action="open-course" data-id="${course.id}">دخول الكورس ←</button>`
@@ -1666,44 +1673,100 @@ function courseCard(course) {
   </article>`;
 }
 
+const LANDING_CATEGORIES = [
+  ["🩺", "الصيدلة السريرية", "حالات عملية وتعامل مع المرضى"],
+  ["💊", "علم الأدوية", "Pharmacology بفهم وربط"],
+  ["⚗️", "الكيمياء الدوائية", "تركيب وتصميم الأدوية"],
+  ["🧪", "الصيدلة التطبيقية", "تحضير وتركيبات صيدلانية"],
+  ["🛡️", "السموم", "Toxicology والتعامل مع الحالات"],
+  ["📋", "الامتحانات", "مراجعات وكويزات قبل الامتحان"],
+];
+
 function viewHome() {
   const myCount = enrollments.size;
   const doneCount = [...progress.values()].filter((p) => p.completed).length;
+  const featured = courses.slice(0, 8);
   return `
-  <section class="hero">
-    <img class="logo" src="./assets/logo.jpg" alt="منصة ترياق">
-    <h1>منصة ترياق<br><span class="grad">كل ما يحتاجه طالب الصيدلة ليتفوق</span></h1>
-    <p>منصة ترياق بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بكل سهولة وراحة.</p>
-    <div class="cta">
-      ${user
-        ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">📚 تصفح الكورسات</button>
-           <button class="btn btn-emerald" data-action="nav" data-nav="dashboard" data-hash="#/dashboard">🎓 لوحتي التعليمية</button>`
-        : `<button class="btn btn-gold" data-action="auth" data-tab="register">🎓 إنشاء حساب طالب</button>
-           <button class="btn btn-ghost" data-action="auth" data-tab="login">🔐 تسجيل الدخول</button>`}
+  <section class="hero hero-split">
+    <div class="hero-copy">
+      <span class="hero-eyebrow">🎓 منصة عربية متخصصة في التعليم الصيدلاني</span>
+      <h1>طوّر مستقبلك<br><span class="grad">في مجال الصيدلة</span></h1>
+      <p>منصة ترياق بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بمحاضرات وملفات وكويزات وتقدم محفوظ على كل أجهزتك.</p>
+      <div class="cta">
+        ${user
+          ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">📚 استكشف الكورسات</button>
+             <button class="btn btn-ghost" data-action="nav" data-nav="dashboard" data-hash="#/dashboard">🎓 لوحتي التعليمية</button>`
+          : `<button class="btn btn-gold" data-action="auth" data-tab="register">🎓 ابدأ مجانًا</button>
+             <button class="btn btn-ghost" data-action="auth" data-tab="login">🔐 تسجيل الدخول</button>`}
+      </div>
+      <div class="stats hero-stats">
+        <div class="stat"><b>${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
+        ${isAdmin
+          ? `<div class="stat"><b>${courses.length}</b><span>كورس في المنصة</span></div>`
+          : `<div class="stat"><b>${user ? myCount : "—"}</b><span>كورس مفعّل عندك</span></div>
+             <div class="stat"><b>${user ? doneCount : "—"}</b><span>محاضرة مكتملة</span></div>
+             <div class="stat"><b>${user ? attempts.length : "—"}</b><span>كويز تم حله</span></div>`}
+      </div>
     </div>
-    <div class="stats">
-      <div class="stat"><b class="count" data-count="${user ? courses.length : 0}">${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
-      ${isAdmin
-        ? `<div class="stat"><b class="count" data-count="${courses.length}">${courses.length}</b><span>كورس في المنصة (كورساتك)</span></div>`
-        : `<div class="stat"><b class="count" data-count="${user ? myCount : 0}">${user ? myCount : "—"}</b><span>كورس مفعّل عندك</span></div>
-           <div class="stat"><b class="count" data-count="${user ? doneCount : 0}">${user ? doneCount : "—"}</b><span>محاضرة مكتملة</span></div>
-           <div class="stat"><b class="count" data-count="${user ? attempts.length : 0}">${user ? attempts.length : "—"}</b><span>كويز تم حله</span></div>`}
+    <div class="hero-visual" aria-hidden="true">
+      <div class="logo-orbit">
+        <span class="orbit-ring r1"></span><span class="orbit-ring r2"></span>
+        <span class="spark s1"></span><span class="spark s2"></span>
+        <span class="spark s3"></span><span class="spark s4"></span>
+        <img class="logo" src="./assets/logo.jpg" alt="">
+      </div>
+      <div class="hero-chip chip-a"><span class="chip-ic">📈</span><span><b>متابعة تقدمك</b><small>محفوظ على كل أجهزتك</small></span></div>
+      <div class="hero-chip chip-b"><span class="chip-ic">💊</span><span><b>محتوى عملي وتطبيقي</b><small>محاضرات وملفات وكويزات</small></span></div>
+      <div class="hero-chip chip-c"><span class="chip-ic">🏆</span><span><b>ترتيب المتفوقين</b><small>نافس واجمع النقاط</small></span></div>
     </div>
   </section>
   ${user && user.email === ADMIN_EMAIL && !user.emailVerified
     ? `<div class="notice" style="margin-top:26px">👑 <b>حساب الأدمن:</b> أكّد بريدك الإلكتروني من رابط التأكيد
        الذي أرسلناه إلى ${esc(ADMIN_EMAIL)}، ثم سجّل خروج ودخول لفتح لوحة الأدمن وصلاحيات الرفع والإدارة.
        <button class="btn btn-gold btn-sm" data-action="resend-verify" style="margin-inline-start:10px">إعادة إرسال رابط التأكيد</button></div>` : ""}
-  <section class="section">
-    <h2>إزاي <span class="accent">منصة ترياق</span> بتشتغل؟</h2>
-    <p class="sub">خمس خطوات بس تفصلك عن التفوق.</p>
-    <div class="steps">
-      <div class="step"><div class="num">1</div><b>اختار كورسك</b><p>تصفح كورسات المنصة واختار اللي محتاجه.</p></div>
-      <div class="step"><div class="num">2</div><b>فعّل اشتراكك</b><p>بكود تفعيل أو بالدفع — إنستا باي أو فودافون كاش.</p></div>
-      <div class="step"><div class="num">3</div><b>ذاكر واتمرّن</b><p>شاهد المحاضرات داخل المنصة وحل الكويزات.</p></div>
-      <div class="step"><div class="num">4</div><b>تابع تقدمك</b><p>تقدمك محفوظ ومتزامن على كل أجهزتك.</p></div>
-      <div class="step"><div class="num">5</div><b>اسأل ونافس</b><p>اسأل تحت كل محاضرة ونافس في ترتيب المتفوقين.</p></div>
+  <section class="section landing-cats">
+    <div class="cat-strip">
+      ${LANDING_CATEGORIES.map(([ic, name, desc]) => `
+        <button class="cat-item" data-action="nav" data-nav="courses" data-hash="#/courses" title="${esc(desc)}">
+          <span class="cat-ic">${ic}</span><span>${esc(name)}</span>
+        </button>`).join("")}
     </div>
+  </section>
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <span class="badge">كورسات مميزة</span>
+        <h2>تصفح أفضل <span class="accent">الكورسات</span></h2>
+        <p class="sub">اختر من مجموعة كورسات مصممة بعناية لتغطي جميع جوانب الصيدلة.</p>
+      </div>
+      <button class="btn btn-ghost btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">عرض الكل ←</button>
+    </div>
+    ${featured.length
+      ? `<div class="cards featured-grid">${featured.map(courseCard).join("")}</div>`
+      : `<div class="cards featured-grid">
+          ${LANDING_CATEGORIES.slice(0, 4).map(([ic, name, desc], i) => `
+          <article class="card showcase-card">
+            <div class="course-cover showcase-cover">
+              <span class="showcase-ic">${ic}</span>
+              ${i === 0 ? `<span class="cover-badge badge">الأكثر طلبًا</span>` : ""}
+            </div>
+            <div class="cbody">
+              <span class="badge teal">${esc(name)}</span>
+              <h3>${esc(name)}</h3>
+              <p class="clamp">${esc(desc)} — محاضرات وملفات وكويزات داخل المنصة.</p>
+              <div class="card-meta"><span>🎬 محاضرات</span><span>⚡ كويزات</span><span>📈 تقدم محفوظ</span></div>
+              <div class="price-row"><span class="badge">الأسعار داخل المنصة</span><span class="price-arrow" aria-hidden="true">←</span></div>
+              <div class="foot">
+                ${user
+                  ? `<button class="btn btn-gold btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح الكورسات ←</button>`
+                  : `<button class="btn btn-gold btn-sm" data-action="auth" data-tab="register">سجّل وابدأ ←</button>`}
+              </div>
+            </div>
+          </article>`).join("")}
+        </div>
+        <p class="sub" style="margin-top:14px">${user
+          ? "لا توجد كورسات منشورة بعد — قريباً بإذن الله."
+          : "سجّل حسابك عشان تشوف الكورسات المتاحة وأسعارها وتفعّل اشتراكك."}</p>`}
   </section>
   ${user ? `
   <section class="section">
@@ -1716,23 +1779,12 @@ function viewHome() {
     </div>
   </section>
   <section class="section">
-    <h2>📚 كورسات <span class="accent">المنصة</span></h2>
-    <p class="sub">اختر كورسك وابدأ التعلم من أي جهاز.</p>
-    ${courses.length
-      ? `<div class="carousel-wrap">
-          <button class="car-btn prev" data-action="car-scroll" data-dir="-1" aria-label="السابق">‹</button>
-          <div class="carousel" id="courses-carousel">${courses.slice(0, 12).map(courseCard).join("")}</div>
-          <button class="car-btn next" data-action="car-scroll" data-dir="1" aria-label="التالي">›</button>
-        </div>`
-      : `<div class="empty"><span class="big">📚</span>لا توجد كورسات منشورة بعد — قريباً بإذن الله.</div>`}
-  </section>
-  <section class="section">
-    <h2>📦 باقات <span class="accent">المحاضرات</span></h2>
-    <p class="sub">الباقات كورسات برضو — اشترك في اللي يناسبك: محاضرة واحدة أو مجموعة محاضرات.</p>
-    ${homePackages.length ? `<div class="cards">${homePackages.slice(0, 6).map((p) => {
-      // A package is fully independent: its cover is ONLY its own coverImage
-      // (never the course's), and it never shows the course title — editing
-      // a course must not change any package, and vice versa.
+    <div class="section-head">
+      <div><span class="badge">باقات</span>
+      <h2>باقات <span class="accent">المحاضرات</span></h2>
+      <p class="sub">اشترك في اللي يناسبك: محاضرة واحدة أو مجموعة محاضرات.</p></div>
+    </div>
+    ${homePackages.length ? `<div class="cards featured-grid">${homePackages.slice(0, 6).map((p) => {
       const cover = p.coverImage || "";
       return `<article class="card">
       <div class="course-cover">
@@ -1741,9 +1793,13 @@ function viewHome() {
         <span class="cover-badge badge">📦 باقة</span>
       </div>
       <div class="cbody">
+      <span class="badge teal">باقة محاضرات</span>
       <h3>${esc(p.title)}</h3>
-      <p>${(p.lectureIds || []).length} محاضرة</p>
-      <div class="course-price" style="margin-top:10px">${p.price ? `${p.price} جنيه` : "مجانية"}</div>
+      <div class="card-meta"><span>🎬 ${(p.lectureIds || []).length} محاضرة</span><span>📈 تقدم محفوظ</span></div>
+      <div class="price-row">
+        ${p.price ? `<span class="course-price">${p.price} <small>جنيه</small></span>` : `<span class="badge teal">مجانية</span>`}
+        <span class="price-arrow" aria-hidden="true">←</span>
+      </div>
       <div class="foot">
         ${p.price
           ? `<button class="btn btn-emerald btn-sm" data-action="pay-subscribe" data-kind="package"
@@ -1755,29 +1811,39 @@ function viewHome() {
       </div>
     </article>`;}).join("")}</div>`
       : `<div class="empty"><span class="big">📦</span>لا يوجد باقات حاليا.</div>`}
-  </section>` : `
+  </section>` : ""}
   <section class="section">
-    <div class="cards">
-      <article class="card"><span class="badge">🎬 محاضرات</span><h3>شاهد داخل المنصة</h3>
-        <p>تشغيل مباشر بسرعات من 0.5x إلى 2x، واختيار جودة عند توفر نسخ، واستكمال تلقائي من حيث توقفت.</p></article>
-      <article class="card"><span class="badge teal">📁 ملفات</span><h3>ملفات بصيغتها الأصلية</h3>
-        <p>افتح وحمّل ملفات الكورس داخل المنصة كما رفعها الدكتور بالضبط.</p></article>
-      <article class="card"><span class="badge">⚡ كويزات</span><h3>قيّم نفسك أول بأول</h3>
-        <p>كويزات بتصحيح فوري ونتائج محفوظة تظهر لك على كل أجهزتك.</p></article>
+    <div class="section-head"><div>
+      <span class="badge">إزاي بنشتغل</span>
+      <h2>إزاي <span class="accent">منصة ترياق</span> بتشتغل؟</h2>
+      <p class="sub">خمس خطوات بس تفصلك عن التفوق.</p>
+    </div></div>
+    <div class="steps">
+      <div class="step"><div class="num">1</div><b>اختار كورسك</b><p>تصفح كورسات المنصة واختار اللي محتاجه.</p></div>
+      <div class="step"><div class="num">2</div><b>فعّل اشتراكك</b><p>بكود تفعيل أو بالدفع — إنستا باي أو فودافون كاش.</p></div>
+      <div class="step"><div class="num">3</div><b>ذاكر واتمرّن</b><p>شاهد المحاضرات داخل المنصة وحل الكويزات.</p></div>
+      <div class="step"><div class="num">4</div><b>تابع تقدمك</b><p>تقدمك محفوظ ومتزامن على كل أجهزتك.</p></div>
+      <div class="step"><div class="num">5</div><b>اسأل ونافس</b><p>اسأل تحت كل محاضرة ونافس في ترتيب المتفوقين.</p></div>
     </div>
-  </section>`}
+  </section>
   <section class="section pro-pricing">
-    <h2>خطط <span class="accent">الاشتراك</span></h2>
-    <p class="sub">ادفع على قد احتياجك — محاضرة، باقة، أو الكورس كامل. الأسعار ظاهرة على كل كورس وباقة داخل المنصة.</p>
-    <div class="cards">
-      <article class="card pro-plan"><span class="badge">محاضرة واحدة</span><h3>اشتراك محاضرة</h3>
+    <div class="section-head"><div>
+      <span class="badge">خطط الاشتراك</span>
+      <h2>خطط مرنة <span class="accent">تناسب الجميع</span></h2>
+      <p class="sub">ادفع على قد احتياجك — محاضرة، باقة، أو الكورس كامل. الأسعار ظاهرة على كل كورس وباقة داخل المنصة.</p>
+    </div></div>
+    <div class="cards pricing-grid">
+      <article class="card pro-plan"><span class="badge">الأساسية</span><h3>اشتراك محاضرة</h3>
         <p>محتاج محاضرة بعينها قبل الامتحان؟ فعّلها لوحدها من غير ما تشتري الكورس كله.</p>
+        <ul class="plan-feats"><li>محاضرة واحدة من اختيارك</li><li>ملفات المحاضرة</li><li>تقدم محفوظ على حسابك</li></ul>
         <div class="foot"><button class="btn btn-ghost btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح المحاضرات</button></div></article>
       <article class="card pro-plan pro-plan-hot"><span class="badge">الأكثر اختيارًا</span><h3>باقة محاضرات</h3>
         <p>مجموعة محاضرات مترابطة بسعر أوفر من شراء كل محاضرة لوحدها، مع ملفاتها وكويزاتها.</p>
+        <ul class="plan-feats"><li>مجموعة محاضرات مترابطة</li><li>ملفات وكويزات الباقة</li><li>سعر أوفر من المحاضرة الواحدة</li></ul>
         <div class="foot"><button class="btn btn-gold btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">شوف الباقات</button></div></article>
       <article class="card pro-plan"><span class="badge teal">القيمة الكاملة</span><h3>الكورس كامل</h3>
         <p>كل المحاضرات والملفات والكويزات والامتحانات، وتقدمك محفوظ ومتزامن على كل أجهزتك.</p>
+        <ul class="plan-feats"><li>كل محاضرات الكورس</li><li>ملفات وكويزات وامتحانات</li><li>أسئلة تحت كل محاضرة</li></ul>
         <div class="foot"><button class="btn btn-emerald btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح الكورسات</button></div></article>
     </div>
     <p class="sub" style="margin-top:14px">الدفع إنستا باي أو فودافون كاش على رقم <b dir="ltr">${CONTACT_PHONE}</b>
@@ -1785,14 +1851,20 @@ function viewHome() {
       أو فعّل بكود اشتراك — والتفعيل بيوصلك على حسابك مباشرة.</p>
   </section>
   <section class="section pro-faq">
-    <h2>أسئلة <span class="accent">شائعة</span></h2>
+    <div class="section-head"><div>
+      <span class="badge">الأسئلة الشائعة</span>
+      <h2>أسئلة <span class="accent">شائعة</span></h2>
+    </div></div>
     <details><summary>المحاضرات بتشتغل فين؟</summary><p>جوه المنصة مباشرة، سواء كانت مرفوعة عليها أو برابط يوتيوب خاص أو جوجل درايف — من غير ما تخرج لتطبيق تاني.</p></details>
     <details><summary>تقدمي بيتحفظ؟</summary><p>أيوه، تقدمك في المحاضرات ونتائج الكويزات محفوظة على حسابك ومتزامنة على كل أجهزتك.</p></details>
     <details><summary>أفعّل اشتراكي إزاي؟</summary><p>بكود تفعيل من خانة التفعيل في الرئيسية، أو بالدفع إنستا باي / فودافون كاش من صفحة الكورس.</p></details>
     <details><summary>أقدر أجرب قبل ما أشتري؟</summary><p>الكورسات المفتوحة متاحة مباشرة، وأي كورس مقفول تقدر تشوف محتواه وعناوين محاضراته قبل الاشتراك.</p></details>
   </section>
   <section class="section" id="contact">
-    <h2>تواصل <span class="accent">معنا</span></h2>
+    <div class="section-head"><div>
+      <span class="badge">تواصل معنا</span>
+      <h2>تواصل <span class="accent">معنا</span></h2>
+    </div></div>
     <div class="panel contact-panel">
       <div>
         <h3>محتاج مساعدة في الاشتراك أو التفعيل؟</h3>
@@ -1804,6 +1876,13 @@ function viewHome() {
         <a class="btn btn-emerald" href="https://wa.me/${CONTACT_PHONE_INTL}" target="_blank" rel="noopener">💬 واتساب</a>
         <button class="btn btn-ghost" data-action="copy-payment-number" data-number="${CONTACT_PHONE}">📋 نسخ الرقم</button>
       </div>
+    </div>
+    <div class="cta-banner">
+      <div><h3>جاهز تبدأ رحلتك في الصيدلة؟</h3>
+      <p>انضم لطلاب ترياق وطوّر مهاراتك من النهاردة.</p></div>
+      ${user
+        ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">استكشف الكورسات ←</button>`
+        : `<button class="btn btn-gold" data-action="auth" data-tab="register">سجّل الآن مجانًا ←</button>`}
     </div>
   </section>`;
 }
