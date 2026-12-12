@@ -2256,7 +2256,7 @@ function viewHome() {
         <span class="orbit-ring r1"></span><span class="orbit-ring r2"></span>
         <span class="spark s1"></span><span class="spark s2"></span>
         <span class="spark s3"></span><span class="spark s4"></span>
-        <img class="logo" src="./assets/teryaq-logo-320.jpg" srcset="./assets/teryaq-logo-320.jpg 320w, ./assets/teryaq-logo.jpg 640w" sizes="(max-width:640px) 240px, 320px" width="320" height="320" decoding="async" alt="">
+        <img class="logo" src="./assets/teryaq-logo-320.jpg" srcset="./assets/teryaq-logo-320.jpg 320w, ./assets/teryaq-logo.jpg 640w" sizes="(max-width:640px) 210px, 240px" width="320" height="320" decoding="async" alt="">
       </div>
       <div class="hero-chip chip-a"><span class="chip-ic">📈</span><span><b>متابعة تقدمك</b><small>محفوظ على كل أجهزتك</small></span></div>
       <div class="hero-chip chip-b"><span class="chip-ic">💊</span><span><b>محتوى عملي وتطبيقي</b><small>محاضرات وملفات وكويزات</small></span></div>
