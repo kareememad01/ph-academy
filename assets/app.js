@@ -1,5 +1,5 @@
 /**
- * PH Academy — brand-new platform UI (2026-12-10 rebuild).
+ * منصة ترياق (Teryaq) — brand-new platform UI (2026-12-10 rebuild).
  * Dark luxury identity derived from the PH logo: near-black, gold,
  * emerald/teal glow, silver accents. Arabic RTL, mobile-first PWA.
  *
@@ -16,7 +16,7 @@
 import { firebaseConfig, isFirebaseConfigured } from "../firebase-config.js";
 
 const SDK = "https://www.gstatic.com/firebasejs/10.12.5";
-const ADMIN_EMAIL = "faragibrahim21@gmail.com";
+const ADMIN_EMAIL = "kareememad12007925@gmail.com";
 const MEDIA_WORKER_URL = (firebaseConfig.mediaWorkerUrl || "").replace(/\/$/, "");
 const PAGE = { courses: 100, contentPerCourse: 200, notifications: 50,
   adminStudents: 100, ownProgress: 1000, ownAttempts: 200 };
@@ -68,14 +68,16 @@ let fb = null;               // { app, auth, db, api }
 let user = null;             // Firebase Auth user
 let profile = null;          // users/{uid} doc
 let isAdmin = false;
-let isOwner = false; // the platform owner (faragibrahim21@gmail.com): supreme, untouchable
+let isOwner = false; // the platform owner (kareememad12007925@gmail.com): supreme, untouchable
 let isModerator = false; // role "moderator": answers questions, views students/payments
 let adminVerifySent = false;
 let courses = [];            // published (+ all for admin)
 let enrollments = new Map(); // courseId -> enrollment
 let chapterEnrollments = new Set(); // "courseId::chapter"
 let lectureEnrollments = new Set(); // lectureId
-let paymentSettings = { instapay: "", vodafone: "" };
+const CONTACT_PHONE = "01129847667";
+const CONTACT_PHONE_INTL = "201129847667";
+let paymentSettings = { instapay: CONTACT_PHONE, vodafone: CONTACT_PHONE };
 let progress = new Map();    // lectureId -> progress doc
 let attempts = [];           // own quiz attempts
 let notifications = [];
@@ -299,6 +301,8 @@ async function loadPaymentSettings() {
   try {
     const snap = await getDoc(doc(fb.db, "settings", "payment"));
     if (snap.exists()) paymentSettings = { ...paymentSettings, ...snap.data() };
+    if (!paymentSettings.instapay) paymentSettings.instapay = CONTACT_PHONE;
+    if (!paymentSettings.vodafone) paymentSettings.vodafone = CONTACT_PHONE;
   } catch (e) { /* settings not set yet */ }
   return paymentSettings;
 }
@@ -361,9 +365,11 @@ async function openPaySubscribe(kind, targetId, courseId) {
     const m = $("pay-method").value;
     const num = methodNumber(m);
     $("pay-number-box").innerHTML = num
-      ? `حوّل <b style="color:var(--gold2)">${amount} جنيه</b> على
-         <b style="direction:ltr;display:inline-block">${esc(num)}</b>
-         (${m === "instapay" ? "InstaPay" : "فودافون كاش"}) ثم سجّل مرجع التحويل بالأسفل.`
+      ? `حوّل <b style="color:var(--gold2)">${amount} جنيه</b> على رقم الدفع التالي
+         (${m === "instapay" ? "InstaPay" : "فودافون كاش"}) ثم سجّل مرجع التحويل بالأسفل.
+         <div class="pay-number"><b dir="ltr">${esc(num)}</b>
+           <button class="btn btn-emerald btn-sm" type="button" data-action="copy-payment-number" data-number="${esc(num)}">📋 نسخ الرقم</button></div>
+         <div class="pay-methods"><span class="badge">📞 فودافون كاش</span><span class="badge teal">📱 InstaPay</span></div>`
       : `⚠️ الأدمن لم يضف رقم ${m === "instapay" ? "InstaPay" : "فودافون كاش"} بعد — تواصل معه أولاً.`;
   };
   $("pay-method").addEventListener("change", renderNumber);
@@ -881,9 +887,9 @@ function pushBanner() {
 /* ---------------- auth ---------------- */
 function openAuth(tab = "login") {
   openModal(`
-    <img class="logo-sm" src="./assets/logo.jpg" alt="PH Academy">
+    <img class="logo-sm" src="./assets/logo.jpg" alt="منصة ترياق">
     <h2 style="text-align:center">بوابة الدخول الموحدة</h2>
-    <p style="text-align:center;color:var(--muted);margin-bottom:18px">PH ACADEMY — حسابك وتقدمك على كل أجهزتك</p>
+    <p style="text-align:center;color:var(--muted);margin-bottom:18px">منصة ترياق — حسابك وتقدمك على كل أجهزتك</p>
     <div class="tabs" style="justify-content:center">
       <button data-action="auth-tab" data-tab="login" class="${tab === "login" ? "active" : ""}">🔐 تسجيل الدخول</button>
       <button data-action="auth-tab" data-tab="register" class="${tab === "register" ? "active" : ""}">🎓 إنشاء حساب طالب</button>
@@ -1636,8 +1642,8 @@ function courseCard(course) {
     <div class="course-cover">
       ${course.coverImage
         ? `<img class="cover-img" src="${course.coverImage}" alt="${esc(course.title)}">`
-        : `<img src="./assets/logo.jpg" alt="PH Academy">`}
-      <span class="cover-badge badge">${esc(course.badge || "PH Academy")}</span>
+        : `<img src="./assets/logo.jpg" alt="منصة ترياق">`}
+      <span class="cover-badge badge">${esc(course.badge || "ترياق")}</span>
     </div>
     <div class="cbody">
     ${course.accessType === "open"
@@ -1665,9 +1671,9 @@ function viewHome() {
   const doneCount = [...progress.values()].filter((p) => p.completed).length;
   return `
   <section class="hero">
-    <img class="logo" src="./assets/logo.jpg" alt="PH Academy">
-    <h1>منصة متكاملة بها كل ما يحتاجه<br><span class="grad">طالب الصيدلة ليتفوق</span></h1>
-    <p>منصة PH Academy بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بكل سهولة وراحة.</p>
+    <img class="logo" src="./assets/logo.jpg" alt="منصة ترياق">
+    <h1>منصة ترياق<br><span class="grad">كل ما يحتاجه طالب الصيدلة ليتفوق</span></h1>
+    <p>منصة ترياق بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بكل سهولة وراحة.</p>
     <div class="cta">
       ${user
         ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">📚 تصفح الكورسات</button>
@@ -1689,7 +1695,7 @@ function viewHome() {
        الذي أرسلناه إلى ${esc(ADMIN_EMAIL)}، ثم سجّل خروج ودخول لفتح لوحة الأدمن وصلاحيات الرفع والإدارة.
        <button class="btn btn-gold btn-sm" data-action="resend-verify" style="margin-inline-start:10px">إعادة إرسال رابط التأكيد</button></div>` : ""}
   <section class="section">
-    <h2>إزاي <span class="accent">PH Academy</span> بتشتغل؟</h2>
+    <h2>إزاي <span class="accent">منصة ترياق</span> بتشتغل؟</h2>
     <p class="sub">خمس خطوات بس تفصلك عن التفوق.</p>
     <div class="steps">
       <div class="step"><div class="num">1</div><b>اختار كورسك</b><p>تصفح كورسات المنصة واختار اللي محتاجه.</p></div>
@@ -1731,7 +1737,7 @@ function viewHome() {
       return `<article class="card">
       <div class="course-cover">
         ${cover ? `<img class="cover-img" src="${cover}" alt="${esc(p.title)}">`
-          : `<img src="./assets/logo.jpg" alt="PH Academy">`}
+          : `<img src="./assets/logo.jpg" alt="منصة ترياق">`}
         <span class="cover-badge badge">📦 باقة</span>
       </div>
       <div class="cbody">
@@ -1774,7 +1780,9 @@ function viewHome() {
         <p>كل المحاضرات والملفات والكويزات والامتحانات، وتقدمك محفوظ ومتزامن على كل أجهزتك.</p>
         <div class="foot"><button class="btn btn-emerald btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح الكورسات</button></div></article>
     </div>
-    <p class="sub" style="margin-top:14px">الدفع إنستا باي أو فودافون كاش، أو فعّل بكود اشتراك — والتفعيل بيوصلك على حسابك مباشرة.</p>
+    <p class="sub" style="margin-top:14px">الدفع إنستا باي أو فودافون كاش على رقم <b dir="ltr">${CONTACT_PHONE}</b>
+      <button class="btn btn-ghost btn-sm" data-action="copy-payment-number" data-number="${CONTACT_PHONE}">📋 نسخ الرقم</button>،
+      أو فعّل بكود اشتراك — والتفعيل بيوصلك على حسابك مباشرة.</p>
   </section>
   <section class="section pro-faq">
     <h2>أسئلة <span class="accent">شائعة</span></h2>
@@ -1782,6 +1790,21 @@ function viewHome() {
     <details><summary>تقدمي بيتحفظ؟</summary><p>أيوه، تقدمك في المحاضرات ونتائج الكويزات محفوظة على حسابك ومتزامنة على كل أجهزتك.</p></details>
     <details><summary>أفعّل اشتراكي إزاي؟</summary><p>بكود تفعيل من خانة التفعيل في الرئيسية، أو بالدفع إنستا باي / فودافون كاش من صفحة الكورس.</p></details>
     <details><summary>أقدر أجرب قبل ما أشتري؟</summary><p>الكورسات المفتوحة متاحة مباشرة، وأي كورس مقفول تقدر تشوف محتواه وعناوين محاضراته قبل الاشتراك.</p></details>
+  </section>
+  <section class="section" id="contact">
+    <h2>تواصل <span class="accent">معنا</span></h2>
+    <div class="panel contact-panel">
+      <div>
+        <h3>محتاج مساعدة في الاشتراك أو التفعيل؟</h3>
+        <p>كلمنا أو ابعتلنا واتساب على <b dir="ltr">${CONTACT_PHONE}</b>،
+           وهو نفس رقم الدفع فودافون كاش وInstaPay.</p>
+      </div>
+      <div class="contact-actions">
+        <a class="btn btn-gold" href="tel:+${CONTACT_PHONE_INTL}">📞 اتصال ${CONTACT_PHONE}</a>
+        <a class="btn btn-emerald" href="https://wa.me/${CONTACT_PHONE_INTL}" target="_blank" rel="noopener">💬 واتساب</a>
+        <button class="btn btn-ghost" data-action="copy-payment-number" data-number="${CONTACT_PHONE}">📋 نسخ الرقم</button>
+      </div>
+    </div>
   </section>`;
 }
 
@@ -1867,7 +1890,7 @@ async function viewDashboard() {
         const content = contentCache.get(c.id);
         const pct = courseProgressPct(c.id, content?.lectures);
         return `<article class="card">
-          <span class="badge">${esc(c.badge || "PH Academy")}</span>
+          <span class="badge">${esc(c.badge || "ترياق")}</span>
           <h3>${esc(c.title)}</h3><p>${esc(c.description || "")}</p>
           <div class="progressbar"><i style="width:${pct}%"></i></div>
           <p style="margin-top:6px">إنجاز المحاضرات: ${pct}%</p>
@@ -1997,7 +2020,7 @@ async function viewCourse(courseId) {
   <section class="section" style="margin-top:26px">
     <a href="#/courses">← كل الكورسات</a>
     <div style="margin-top:12px">
-      <span class="badge">${esc(course.badge || "PH Academy")}</span>
+      <span class="badge">${esc(course.badge || "ترياق")}</span>
       ${course.accessType === "open" ? `<span class="badge open">مفتوح للجميع</span>`
         : access ? `<span class="badge teal">✅ مفعّل على حسابك</span>`
         : `<span class="badge lock">🔒 بكود تفعيل</span>`}
@@ -3232,6 +3255,17 @@ document.addEventListener("click", async (e) => {
   else if (action === "admin-tab") { adminTab = el.dataset.tab; render(); }
   else if (action === "quiz-add-q") addQuizQuestionBlock();
   else if (action === "quiz-remove-q") el.closest(".builder-q")?.remove();
+  else if (action === "copy-payment-number") {
+    const number = el.dataset.number || CONTACT_PHONE;
+    try { await navigator.clipboard.writeText(number); }
+    catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = number; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+    }
+    toast(`📋 تم نسخ رقم الدفع ${number}`);
+  }
   else if (action === "codes-copy") {
     await navigator.clipboard.writeText($("acd-output").value).catch(() => {});
     toast("📋 تم نسخ الأكواد");
@@ -3239,7 +3273,7 @@ document.addEventListener("click", async (e) => {
   else if (action === "codes-download") {
     const blob = new Blob([$("acd-output").value], { type: "text/plain" });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = "ph-academy-codes.txt";
+    a.href = URL.createObjectURL(blob); a.download = "teryaq-codes.txt";
     a.click(); URL.revokeObjectURL(a.href);
   }
   else if (action === "students-search-btn") {
@@ -3293,7 +3327,7 @@ document.addEventListener("click", async (e) => {
       const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `ph-academy-report-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `teryaq-report-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click(); URL.revokeObjectURL(a.href);
       toast(`📥 تم تحميل تقرير Excel — ${users.length} طالب`);
     } catch (err) { toast(`⚠️ ${err.message || "تعذر تحميل التقرير"}`); }
@@ -3516,7 +3550,7 @@ if (!isFirebaseConfigured) {
   render();
 } else {
   initFirebase().catch((err) => {
-    console.error("[PH Academy] Firebase init failed", err);
+    console.error("[Teryaq] Firebase init failed", err);
     $("app").innerHTML = `<div class="empty"><span class="big">⚠️</span>
       تعذر الاتصال بـ Firebase — راجع الاتصال وحاول مرة أخرى.</div>`;
   });
