@@ -1,6 +1,6 @@
 /* Teryaq (منصة ترياق) service worker: cache ONLY the static app shell.
  * Never cache Firebase Auth/Firestore responses or private media. */
-const CACHE = "teryaq-shell-v42";
+const CACHE = "teryaq-shell-v43";
 const SHELL = [
   "./",
   "./index.html",
@@ -27,7 +27,8 @@ self.addEventListener("activate", (event) => {
  * even when the app is closed. Tapping it opens the platform. */
 self.addEventListener("push", (event) => {
   let data = {};
-  try { data = event.data ? event.data.json() : {}; } catch {}
+  try { data = event.data ? event.data.json() : {}; }
+  catch { try { data = { body: event.data ? event.data.text() : "" }; } catch {} }
   const title = data.title || "منصة ترياق";
   const options = {
     body: data.body || "",
@@ -41,7 +42,8 @@ self.addEventListener("push", (event) => {
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "./";
+  const raw = (event.notification.data && event.notification.data.url) || "./";
+  const url = new URL(raw, self.registration.scope).href;
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) { if ("focus" in c) { c.navigate(url); return c.focus(); } }
@@ -73,4 +75,15 @@ self.addEventListener("fetch", (event) => {
       return res;
     }).catch(() => caches.match(event.request).then((c) => c || caches.match("./index.html")))
   );
+});
+
+/* In-app fallback: the page asks us to show a notification for a new
+ * announcement while the platform is open/background (no push server yet). */
+self.addEventListener("message", (event) => {
+  const d = event.data || {};
+  if (d.type !== "SHOW_NOTIFICATION") return;
+  event.waitUntil(self.registration.showNotification(d.title || "منصة ترياق", {
+    body: d.body || "", icon: "./assets/icon-192.png", badge: "./assets/icon-192.png",
+    tag: d.tag || "teryaq", renotify: true, data: { url: d.url || "./#/notifications" },
+  }));
 });
