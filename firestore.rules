@@ -1,0 +1,396 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    // FREE Spark mode: no Cloud Functions, so no custom-claim minting.
+    // Admin authority = the verified admin email in the Auth ID token,
+    // OR a future Blaze custom claim, OR the role field on the user's own
+    // users doc. The role IS trusted here because only an admin can change
+    // it (see users update rule below: owners cannot change their own role
+    // or disabled flag). The owner MUST verify kareememad12007925@gmail.com
+    // (email_verified == true) or isAdminEmail() is false.
+    // Roles: student (default), moderator (answers questions, views students
+    // and payment requests, nothing else), admin (full control, like owner).
+    function isAdminEmail() {
+      return signedIn()
+        && request.auth.token.email == 'kareememad12007925@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    // Role of the signed-in user, from their own users doc. Safe to trust:
+    // only admins may write the role field.
+    function myRole() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'student')
+        : 'student';
+    }
+    function isRoleAdmin() { return signedIn() && myRole() == 'admin'; }
+    function isRoleModerator() { return signedIn() && myRole() == 'moderator'; }
+    function isAdmin() {
+      return signedIn()
+        && (request.auth.token.admin == true || isAdminEmail() || isRoleAdmin());
+    }
+    function isModerator() { return isRoleModerator() && !isAdmin(); }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function enrollmentId(courseId) { return request.auth.uid + '_' + courseId; }
+    function enrolled(courseId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/enrollments/$(enrollmentId(courseId)))
+        && get(/databases/$(database)/documents/enrollments/$(enrollmentId(courseId))).data.status == 'active';
+    }
+    // Chapter / lecture-only subscriptions: enrollment doc IDs are
+    // uid_courseId_chapter_<chapter> and uid_lecture_<lectureId>.
+    function enrolledLecture(courseId, lectureId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_lecture_' + lectureId))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_lecture_' + lectureId)).data.status == 'active'
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_lecture_' + lectureId)).data.courseId == courseId;
+    }
+    function enrolledChapter(courseId, chapter) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId + '_chapter_' + chapter))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId + '_chapter_' + chapter)).data.status == 'active';
+    }
+    function enrolledAny(courseId, lectureId, chapter) {
+      return enrolled(courseId) || enrolledLecture(courseId, lectureId) || enrolledChapter(courseId, chapter);
+    }
+    function canReadCourseContent(courseId, published) {
+      return isAdmin() || (published == true && enrolled(courseId));
+    }
+    function ownProgressFields() {
+      return request.resource.data.uid == request.auth.uid
+        && request.resource.data.courseId is string
+        && request.resource.data.lectureId is string
+        && request.resource.data.positionSeconds is number
+        && request.resource.data.positionSeconds >= 0
+        && request.resource.data.positionSeconds <= 86400
+        && request.resource.data.percent is number
+        && request.resource.data.percent >= 0
+        && request.resource.data.percent <= 100
+        && enrolledAny(request.resource.data.courseId,
+             request.resource.data.lectureId, "");
+    }
+
+    match /users/{uid} {
+      // Moderators may read the students list (to view students/progress).
+      allow read: if isOwner(uid) || isAdmin() || isModerator();
+      allow create: if isOwner(uid)
+        && request.resource.data.email == request.auth.token.email
+        && (request.resource.data.role == 'student'
+            || (isAdminEmail() && request.resource.data.role == 'admin'));
+      // Students may edit profile fields but cannot promote themselves and
+      // cannot clear their own disabled flag. Role/disabled changes:
+      // the OWNER (verified kareememad12007925@gmail.com) may change anyone,
+      // including promoting to admin/moderator and restoring accounts.
+      // A co-admin may only disable/delete STUDENT accounts — never touch
+      // another admin/moderator, and never touch the owner's account.
+      // The owner account itself can only be modified by the owner.
+      allow update: if isAdminEmail()
+        || (isRoleAdmin()
+            && resource.data.get('role', 'student') == 'student'
+            && request.resource.data.get('role', 'student') == 'student'
+            && resource.data.email != 'kareememad12007925@gmail.com')
+        || (isOwner(uid)
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.get('disabled', false) == resource.data.get('disabled', false)
+            && (request.resource.data.role == resource.data.role
+                || (isAdminEmail() && request.resource.data.role == 'admin')));
+      allow delete: if isAdminEmail()
+        || (isRoleAdmin()
+            && resource.data.get('role', 'student') == 'student'
+            && resource.data.email != 'kareememad12007925@gmail.com');
+    }
+
+    match /courses/{courseId} {
+      // Course catalogue metadata is visible to signed-in users so locked
+      // courses can be shown with a redeem-code prompt. Content is gated below.
+      allow read: if isAdmin() || (signedIn() && resource.data.published == true);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /lectures/{lectureId} {
+      // Lecture metadata (title/chapter/price) is readable by any signed-in
+      // user of a published course so they can buy one lecture/chapter;
+      // the video itself is still gated by the media service.
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.published == true)
+        || (signedIn() && resource.data.published == true
+            && enrolledAny(resource.data.courseId, lectureId, resource.data.chapter));
+      allow create, update, delete: if isAdmin();
+    }
+    match /files/{fileId} {
+      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow create, update, delete: if isAdmin();
+    }
+    match /quizzes/{quizId} {
+      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow create, update, delete: if isAdmin();
+    }
+    match /questionBank/{questionId} {
+      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow create, update, delete: if isAdmin();
+    }
+    // Private answer keys/explanations: admin-only. Spark grading uses
+    // answerHashes on the quiz doc (obfuscation only — see ARCHITECTURE.md);
+    // this collection is the future Blaze server-grading path.
+    match /quizAnswerKeys/{quizId} {
+      allow read, write: if isAdmin();
+    }
+    match /notifications/{notificationId} {
+      allow read: if isAdmin()
+        || (signedIn() && (resource.data.courseId == null || enrolled(resource.data.courseId)));
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /enrollments/{enrollmentDocId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      // Self-enrolment: (a) open courses, or (b) activation-code redemption
+      // in the SAME transaction that increments the code's usedCount by 1.
+      // getAfter() sees the post-transaction code doc, so an enrollment
+      // cannot be created without consuming exactly one code use, and the
+      // code update below cannot happen without this enrollment.
+      allow create: if isAdmin()
+        || (signedIn()
+            && enrollmentDocId == enrollmentId(request.resource.data.courseId)
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.status == 'active'
+            && request.resource.data.keys().hasOnly(
+                 ['uid', 'courseId', 'status', 'source', 'codeHash',
+                  'createdAt', 'updatedAt'])
+            && (
+              (request.resource.data.source == 'open_course'
+                && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.accessType == 'open'
+                && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.published == true)
+              || (request.resource.data.source == 'activation_code'
+                && request.resource.data.codeHash is string
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.courseId == request.resource.data.courseId
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.active == true
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.expiresAt > request.time
+                && get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount
+                     < get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.maxUses
+                && getAfter(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount
+                     == get(/databases/$(database)/documents/activationCodes/$(request.resource.data.codeHash)).data.usedCount + 1)
+            ));
+      allow update, delete: if isAdmin();
+    }
+
+    // Activation codes: doc ID = SHA-256(normalized code). Plaintext is
+    // shown to the admin once at generation and never stored.
+    // Students may GET one code doc only if they already know its hash
+    // (i.e. they hold the code); listing/scanning codes is admin-only.
+    match /activationCodes/{codeHash} {
+      allow get: if isAdmin() || signedIn();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['courseId', 'maxUses', 'usedCount', 'active', 'expiresAt',
+              'createdAt', 'updatedAt', 'createdBy'])
+        && request.resource.data.courseId is string
+        && request.resource.data.maxUses is int
+        && request.resource.data.maxUses >= 1
+        && request.resource.data.maxUses <= 100000
+        && request.resource.data.usedCount == 0
+        && request.resource.data.active == true
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time;
+      // Student redemption update: exactly +1 usedCount (+ updatedAt),
+      // only while active/unexpired/uses remain, and only in the same
+      // transaction that creates the matching self-enrollment.
+      allow update: if isAdmin()
+        || (signedIn()
+            && resource.data.active == true
+            && resource.data.expiresAt > request.time
+            && resource.data.usedCount < resource.data.maxUses
+            && request.resource.data.usedCount == resource.data.usedCount + 1
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['usedCount', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.courseId == resource.data.courseId
+            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.source == 'activation_code'
+            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.codeHash == codeHash);
+      allow delete: if isAdmin();
+    }
+
+    // Leaderboard: one public ranking doc per student, written by the
+    // student himself from his own progress/attempts. Readable by any
+    // signed-in user; displayName is first-name only (privacy).
+    match /leaderboard/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.displayName is string
+        && request.resource.data.points is int
+        && request.resource.data.points >= 0
+        && request.resource.data.points <= 100000
+        && request.resource.data.completed is int
+        && request.resource.data.completed >= 0;
+      allow delete: if isAdmin();
+    }
+
+    // Lecture Q&A: anonymous ("St." only in the UI). A student may create
+    // a question only for a course he is enrolled in (or as admin); other
+    // students may read a question ONLY after the admin answers it, and
+    // the asker may read his own pending question. Only the admin answers.
+    match /lectureQuestions/{questionId} {
+      allow read: if isAdmin() || isModerator()
+        || (signedIn() && resource.data.uid == request.auth.uid)
+        || (signedIn() && resource.data.status == "answered"
+            && enrolled(resource.data.courseId));
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.courseId is string
+        && request.resource.data.lectureId is string
+        && request.resource.data.question is string
+        && request.resource.data.question.size() >= 1
+        && request.resource.data.question.size() <= 2000
+        && request.resource.data.status == "pending"
+        && request.resource.data.answer == ""
+        && (isAdmin() || enrolled(request.resource.data.courseId));
+      // Admins and moderators answer questions (same field restrictions).
+      allow update: if (isAdmin() || isModerator())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(["answer", "status", "answeredBy", "updatedAt"])
+        && request.resource.data.status == "answered";
+      allow delete: if isAdmin();
+    }
+
+    // Lecture packages: a bundle of lectures from one course at one price.
+    // Visible to signed-in students; only the admin creates/deletes them.
+    match /packages/{packageId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Payment settings: the admin's InstaPay / Vodafone Cash numbers.
+    // Any signed-in student may read them (to pay); only the admin writes.
+    match /settings/{settingId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Payment requests: a student submits one after transferring via
+    // InstaPay/Vodafone Cash. Nothing is activated automatically — the
+    // admin reviews the transfer himself and approves/rejects it.
+    match /paymentRequests/{requestId} {
+      // Moderators may VIEW payment requests, but only admins approve/reject.
+      allow read: if isAdmin() || isModerator() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.kind in ["course", "chapter", "lecture", "package"]
+        && request.resource.data.courseId is string
+        && request.resource.data.targetId is string
+        && request.resource.data.amount is int
+        && request.resource.data.amount >= 0
+        && request.resource.data.method in ["instapay", "vodafone_cash"]
+        && request.resource.data.reference is string
+        && request.resource.data.reference.size() >= 1
+        && request.resource.data.reference.size() <= 200
+        && request.resource.data.senderPhone is string
+        && request.resource.data.senderPhone.size() >= 1
+        && request.resource.data.status == "pending";
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(["status", "reviewedBy", "updatedAt"])
+        && request.resource.data.status in ["paid", "rejected"];
+      allow delete: if isAdmin();
+    }
+
+    // File-open tracking: which files a student actually opened, so the
+    // admin can follow up per student. Written by the student himself
+    // (one doc per student+file); only the admin reads others' views.
+    match /fileViews/{viewId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create, update: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && viewId == request.auth.uid + '_' + request.resource.data.fileId;
+      allow delete: if isAdmin();
+    }
+
+    // Device push subscriptions (Web Push / VAPID): each user stores their
+    // own phone/browser subscription here so the server can push platform
+    // events to their device. Only the owner writes it; admins read it
+    // to send notifications. The endpoint URL is not secret, but it is
+    // per-device — never shown in the UI.
+    // Device push broadcasts: created by admins from the notifications tab;
+    // the scheduled push job sends them to subscribed devices and marks
+    // sentAt/sentCount (the job authenticates as project owner, so its
+    // writes bypass these rules).
+    match /broadcasts/{broadcastId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /pushSubscriptions/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      // The endpoint lives inside the subscription map the browser saves.
+      allow create, update: if isOwner(uid)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.subscription.endpoint is string;
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    match /progress/{progressId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if ownProgressFields();
+      allow update: if isAdmin()
+        || (resource.data.uid == request.auth.uid && ownProgressFields());
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    match /quizAttempts/{attemptId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      // Spark mode: grading is client-side against answerHashes, so a
+      // determined student can forge an attempt — rules only enforce
+      // shape/ownership/enrolment. Server grading needs Blaze Functions.
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && enrolled(request.resource.data.courseId)
+        && get(/databases/$(database)/documents/quizzes/$(request.resource.data.quizId)).data.courseId
+             == request.resource.data.courseId
+        && request.resource.data.score is int
+        && request.resource.data.total is int
+        && request.resource.data.total >= 1
+        && request.resource.data.score >= 0
+        && request.resource.data.score <= request.resource.data.total
+        && request.resource.data.percent is number
+        && request.resource.data.percent >= 0
+        && request.resource.data.percent <= 100
+        && request.resource.data.answers is list
+        && request.resource.data.answers.size() == request.resource.data.total;
+      allow update, delete: if isAdmin();
+    }
+
+    // Rate-limit counters were server-only under Blaze Functions. On Spark
+    // there is no trusted writer, so this stays closed; redemption abuse
+    // control = high-entropy codes + App Check + Auth throttling (docs).
+    match /rateLimits/{limitId} {
+      allow read, write: if false;
+    }
+    // Optional per-student notification read state. Announcements themselves
+    // stay ONE shared doc (fan-out-on-read) — never one write per student.
+    match /notificationReads/{readId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create, update: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && readId == request.auth.uid + '_' + request.resource.data.notificationId;
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+    match /settings/{settingId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /auditLog/{entryId} {
+      allow read: if isAdmin();
+      // Spark: admin client may append audit entries; nobody edits history.
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+    match /config/{docId} {
+      allow read, write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

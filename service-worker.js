@@ -1,6 +1,6 @@
-/* PH Academy service worker: cache ONLY the static app shell.
+/* Teryaq (منصة ترياق) service worker: cache ONLY the static app shell.
  * Never cache Firebase Auth/Firestore responses or private media. */
-const CACHE = "ph-academy-shell-v31";
+const CACHE = "teryaq-shell-v34";
 const SHELL = [
   "./",
   "./index.html",
@@ -29,12 +29,12 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("push", (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch {}
-  const title = data.title || "PH Academy";
+  const title = data.title || "منصة ترياق";
   const options = {
     body: data.body || "",
     icon: "./assets/icon-192.png",
     badge: "./assets/icon-192.png",
-    tag: data.tag || "ph-academy",
+    tag: data.tag || "teryaq",
     renotify: true,
     data: { url: data.url || "./" },
   };
