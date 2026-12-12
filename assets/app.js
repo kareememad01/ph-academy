@@ -646,8 +646,16 @@ async function ensureAdminEnrollment(courseId) {
  * Stored in leaderboard/{uid} so every student can read the ranking
  * without reading other students' private progress/attempt docs.
  * Display name is the first name only, for privacy. */
+/* External exams (Google Forms link) record "done" in progress with
+ * lectureId "quiz_<id>" + kind "external_exam" — that fits the existing
+ * Firestore progress rules (own doc, enrolled course) with no rules
+ * change, and must never count as a completed lecture / points. */
+const isExternalExamProgress = (p) => !!p &&
+  (p.kind === "external_exam" || String(p.lectureId || "").startsWith("quiz_"));
+const completedLectures = (rows) =>
+  rows.filter((p) => p.completed && !isExternalExamProgress(p)).length;
 function calcPoints() {
-  const completed = [...progress.values()].filter((p) => p.completed).length;
+  const completed = completedLectures([...progress.values()]);
   const best = new Map();
   for (const a of attempts) {
     best.set(a.quizId, Math.max(best.get(a.quizId) || 0, a.percent || 0));
@@ -752,7 +760,7 @@ async function recomputeLeaderboardFor(uid) {
   const [prog, att] = await Promise.all([
     rowsForUids("progress", [uid]), rowsForUids("quizAttempts", [uid]),
   ]);
-  const completed = prog.filter((p) => p.completed).length;
+  const completed = completedLectures(prog);
   const best = new Map();
   for (const a of att) best.set(a.quizId, Math.max(best.get(a.quizId) || 0, a.percent || 0));
   const points = completed * 10 + [...best.values()].reduce((s, v) => s + v, 0);
@@ -887,7 +895,7 @@ async function openStudentProgress(uid, name) {
     <h2>📊 متابعة ${esc(name || "")}</h2>
     <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
       📚 كورسات مفعّلة: <b style="color:var(--gold2)">${enrolledIds.length}</b> •
-      🎬 محاضرات مكتملة: <b style="color:var(--gold2)">${prog.filter((p) => p.completed).length}</b> •
+      🎬 محاضرات مكتملة: <b style="color:var(--gold2)">${completedLectures(prog)}</b> •
       ⚡ محاولات كويز: <b style="color:var(--gold2)">${(s?.attempts || []).length}</b> •
       📁 ملفات فتحها: <b style="color:var(--gold2)">${views.length}</b></p>
     ${blocks.join("") || `<div class="empty">لا توجد كورسات مفعّلة بعد.</div>`}
@@ -900,6 +908,58 @@ async function openStudentProgress(uid, name) {
     <button class="btn btn-gold" data-action="close-modal" style="width:100%;margin-top:14px">إغلاق</button>`, true);
 }
 
+/* Add / change / clear the external-exam link on an existing quiz.
+ * Clearing the link on a link-only quiz leaves it with no questions —
+ * the admin is warned and can delete it instead. */
+async function openEditQuizExternal(quizId) {
+  const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
+  const snap = await getDoc(doc(fb.db, "quizzes", quizId));
+  if (!snap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
+  const quiz = { id: snap.id, ...snap.data() };
+  const hasQuestions = (quiz.questions || []).length > 0;
+  openModal(`
+    <h2>🔗 رابط امتحان خارجي — ${esc(quiz.title)}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+      الصق رابط Google Forms أو أي امتحان خارجي. ${hasQuestions
+        ? "الكويز ده له أسئلة داخل المنصة، والرابط هيظهر كزرار إضافي جنب «ابدأ الكويز»."
+        : "ده امتحان برابط فقط من غير أسئلة داخلية."}
+      سيب الحقل فاضي واحفظ عشان تشيل الرابط.</p>
+    <form id="edit-quiz-external-form">
+      <div class="field"><label>رابط الامتحان الخارجي</label>
+        <input id="eqe-url" type="url" dir="ltr" style="text-align:left"
+          value="${esc(quiz.externalUrl || "")}"
+          placeholder="https://docs.google.com/forms/d/e/.../viewform"></div>
+      <button class="btn btn-gold" type="submit" style="width:100%">💾 حفظ الرابط</button>
+    </form>`);
+  $("edit-quiz-external-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = $("eqe-url").value.trim();
+    try {
+      if (!raw) {
+        if (!hasQuestions && !confirm("الكويز ده من غير أسئلة داخلية — شيل الرابط هيخليه فاضي. متأكد؟")) return;
+        await updateDoc(doc(fb.db, "quizzes", quiz.id), {
+          externalUrl: "", externalProvider: "", embedUrl: "",
+          type: hasQuestions ? "internal" : "external",
+          updatedAt: serverTimestamp() });
+        toast("✅ تم حذف رابط الامتحان الخارجي");
+      } else {
+        const info = normalizeExternalExamUrl(raw);
+        if (!info) { toast("⚠️ الرابط غير صالح — الصق رابط https صحيح"); return; }
+        await updateDoc(doc(fb.db, "quizzes", quiz.id), {
+          externalUrl: info.url, externalProvider: info.provider,
+          embedUrl: info.embedUrl,
+          type: hasQuestions ? "internal" : "external",
+          updatedAt: serverTimestamp() });
+        toast(info.embedUrl
+          ? "✅ تم حفظ الرابط — هيظهر جوه المنصة"
+          : "✅ تم حفظ الرابط — هيفتح في تاب جديد");
+      }
+      contentCache.delete(quiz.courseId);
+      closeModal();
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر حفظ الرابط"}`); }
+  });
+}
 async function openEditQuizAnswers(quizId) {
   const { doc, getDoc } = fb.api.fs;
   const snap = await getDoc(doc(fb.db, "quizzes", quizId));
@@ -1860,9 +1920,89 @@ function registerQuizViolation(kind) {
     toast(`⚠️ تنبيه (${n}/3): مغادرة صفحة الامتحان أثناء الكويز قد تؤدي لتسليمه تلقائياً`);
   }
 }
+/* ---------------- external exams (Google Forms / any link) ----------------
+ * Admin pastes a form link instead of building questions. Google Forms
+ * (docs.google.com/forms/.../viewform) embeds inside the platform with
+ * ?embedded=true; short links (forms.gle) and other sites may refuse
+ * framing, so those open in a new tab. The result lives in the form
+ * itself — the platform only records that the student finished. */
+function normalizeExternalExamUrl(raw) {
+  let text = String(raw || "").trim();
+  const iframeSrc = text.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+  if (iframeSrc) text = iframeSrc[1].trim();
+  if (!text) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = "https://" + text;
+  let url;
+  try { url = new URL(text); } catch { return null; }
+  if (url.protocol !== "https:") return null;
+  const host = url.hostname.toLowerCase();
+  const isGoogleForm = host === "forms.gle" ||
+    (host === "docs.google.com" && url.pathname.startsWith("/forms/"));
+  let embedUrl = "";
+  if (host === "docs.google.com" && url.pathname.startsWith("/forms/")) {
+    // An /edit link is the admin's editor — students need /viewform.
+    url.pathname = url.pathname.replace(/\/(edit|viewform).*$/, "/viewform");
+    embedUrl = url.origin + url.pathname + "?embedded=true";
+    url.search = "";
+  }
+  return { url: url.href, embedUrl,
+    provider: isGoogleForm ? "google_forms" : "external" };
+}
+const externalExamDone = (quiz) =>
+  progress.get(`quiz_${quiz.id}`)?.completed === true;
+function openExternalExam(quiz) {
+  const info = normalizeExternalExamUrl(quiz.externalUrl || "");
+  if (!info) { toast("⚠️ رابط الامتحان الخارجي غير صالح — تواصل مع الأدمن"); return; }
+  const done = externalExamDone(quiz);
+  const providerLabel = info.provider === "google_forms" ? "Google Forms" : "رابط خارجي";
+  openModal(`<div class="quiz-shell external-exam">
+    <div class="quiz-head"><h2>🔗 ${esc(quiz.title)}</h2>
+      <span class="badge teal">${providerLabel}</span>
+      ${done ? `<span class="badge teal">✅ تم تسجيله</span>` : ""}</div>
+    ${quiz.description ? `<p class="quiz-meta">${esc(quiz.description)}</p>` : ""}
+    <div class="notice">📝 ده امتحان خارجي — حلّه وسلّمه في النموذج نفسه،
+      وبعد ما تخلص ارجع هنا واضغط «سجّل إني خلصت الامتحان» عشان تتسجل عندك ✅.
+      نتيجتك بتظهر في النموذج/عند الأدمن، مش بتتحسب كنقاط داخل المنصة.</div>
+    ${info.embedUrl
+      ? `<iframe class="external-exam-frame" src="${esc(info.embedUrl)}"
+           title="${esc(quiz.title)}" loading="lazy"
+           referrerpolicy="no-referrer-when-downgrade"></iframe>
+         <p class="quiz-meta">مش ظاهر النموذج؟ افتحه في تاب جديد من الزرار اللي تحت.</p>`
+      : `<div class="empty"><span class="big">🔗</span>
+           الامتحان ده بيفتح في تاب جديد (النوع ده من الروابط ما بيقبلش العرض جوه المنصة).</div>`}
+    <div class="external-exam-actions">
+      <a class="btn btn-ghost" href="${esc(info.url)}" target="_blank" rel="noopener noreferrer">
+        ↗️ افتح الامتحان في تاب جديد</a>
+      ${done
+        ? `<button class="btn btn-emerald" disabled>✅ خلصت الامتحان — متسجل عندك</button>`
+        : `<button class="btn btn-gold" data-action="external-exam-done"
+             data-course="${quiz.courseId}" data-id="${quiz.id}">✅ سجّل إني خلصت الامتحان</button>`}
+    </div></div>`, true);
+}
+async function markExternalExamDone(courseId, quizId, title = "") {
+  if (isAdmin) { toast("👑 معاينة أدمن — الإنهاء لم يُحفظ، لأنك لست طالباً"); return; }
+  if (!user) { toast("⚠️ سجّل دخولك أولاً"); return; }
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  const lectureId = `quiz_${quizId}`;
+  const docData = { uid: user.uid, courseId, lectureId, kind: "external_exam",
+    quizId, quizTitle: title, positionSeconds: 0, percent: 100, completed: true };
+  try {
+    await setDoc(doc(fb.db, "progress", `${user.uid}_${courseId}_${lectureId}`),
+      { ...docData, updatedAt: serverTimestamp() }, { merge: true });
+    progress.set(lectureId, { ...docData, updatedAt: Date.now() });
+    closeModal();
+    toast("✅ تم تسجيل إنهاء الامتحان الخارجي");
+    render();
+  } catch (err) {
+    toast(`⚠️ تعذر تسجيل الإنهاء (${err.message || "راجع الاتصال واشتراكك في الكورس"})`);
+  }
+}
 async function openQuiz(quiz) {
   const questions = quiz.questions || [];
-  if (!questions.length) { toast("⚠️ هذا الكويز بدون أسئلة بعد"); return; }
+  if (!questions.length) {
+    if (quiz.externalUrl) { openExternalExam(quiz); return; }
+    toast("⚠️ هذا الكويز بدون أسئلة بعد"); return;
+  }
   if (isAdmin) await ensureAdminEnrollment(quiz.courseId);
   // Max attempts: new quizzes default to 1 (set in the admin form); old
   // quizzes without the field stay unlimited so nothing already published breaks.
@@ -2076,7 +2216,7 @@ const LANDING_CATEGORIES = [
 
 function viewHome() {
   const myCount = enrollments.size;
-  const doneCount = [...progress.values()].filter((p) => p.completed).length;
+  const doneCount = completedLectures([...progress.values()]);
   const featured = courses.slice(0, 8);
   return `
   <section class="hero hero-split">
@@ -2316,7 +2456,7 @@ async function viewDashboard() {
     const content = await loadCourseContent(c.id).catch(() => ({ lectures: [] }));
     for (const l of content.lectures) lectureTitle.set(l.id, { lecture: l, course: c });
   }
-  const doneCount = [...progress.values()].filter((p) => p.completed).length;
+  const doneCount = completedLectures([...progress.values()]);
   const avgQuiz = attempts.length
     ? Math.round(attempts.reduce((s, a) => s + (a.percent || 0), 0) / attempts.length) : 0;
   return `
@@ -2475,15 +2615,23 @@ async function viewCourse(courseId) {
       const best = mine.length ? Math.max(...mine.map((a) => a.percent || 0)) : null;
       const maxAttempts = q.maxAttempts ?? 0;
       const exhausted = !isAdmin && maxAttempts > 0 && mine.length >= maxAttempts;
-      return `<div class="row quiz-row ${best !== null ? "has-result" : ""}"><div class="ic">⚡</div>
-        <div class="meta"><b>${esc(q.title)} ${q.isFinal ? `<span class="badge">🏆 امتحان نهائي</span>` : ""}</b>
-          <span>${(q.questions || []).length} سؤال${q.duration ? ` • ⏱️ ${q.duration} دقيقة` : ""}
+      const hasQuestions = (q.questions || []).length > 0;
+      const extDone = q.externalUrl ? externalExamDone(q) : false;
+      const extLabel = q.externalProvider === "google_forms" ? "امتحان Google Forms" : "امتحان خارجي";
+      return `<div class="row quiz-row ${best !== null || extDone ? "has-result" : ""}"><div class="ic">${hasQuestions ? "⚡" : "🔗"}</div>
+        <div class="meta"><b>${esc(q.title)} ${q.isFinal ? `<span class="badge">🏆 امتحان نهائي</span>` : ""}
+          ${q.externalUrl ? `<span class="badge teal">🔗 ${extLabel}</span>` : ""}
+          ${extDone ? `<span class="badge teal">✅ تم</span>` : ""}</b>
+          <span>${hasQuestions ? `${q.questions.length} سؤال${q.duration ? ` • ⏱️ ${q.duration} دقيقة` : ""}` : extLabel}
           ${best !== null ? ` • أفضل نتيجة: ${best}%` : ""}
-          ${maxAttempts > 0 ? ` • محاولاتك: ${mine.length}/${maxAttempts}` : ""}</span></div>
-        ${exhausted
+          ${maxAttempts > 0 && hasQuestions ? ` • محاولاتك: ${mine.length}/${maxAttempts}` : ""}</span></div>
+        ${hasQuestions ? (exhausted
           ? `<span class="badge lock">⛔ استنفدت المحاولات</span>`
           : `<button class="btn btn-gold btn-sm" data-action="open-quiz"
-          data-course="${course.id}" data-id="${q.id}">ابدأ الكويز</button>`}</div>`;
+          data-course="${course.id}" data-id="${q.id}">ابدأ الكويز</button>`) : ""}
+        ${q.externalUrl ? `<button class="btn ${hasQuestions ? "btn-ghost" : "btn-gold"} btn-sm"
+          data-action="open-external-exam" data-course="${course.id}" data-id="${q.id}">
+          ${extDone ? "🔗 افتح الامتحان تاني" : "🔗 افتح الامتحان الخارجي"}</button>` : ""}</div>`;
     }).join("")}</div>`
       : `<div class="empty"><span class="big">⚡</span>لا توجد كويزات منشورة بعد في هذا الكورس.</div>`;
   }
@@ -2612,7 +2760,7 @@ async function loadStudentsPage(reset = false) {
   const rows = users.map((u) => ({
     ...u,
     enrolled: (enrM.get(u.id) || []).filter((e) => e.status === "active"),
-    completed: (progM.get(u.id) || []).filter((p) => p.completed).length,
+    completed: completedLectures(progM.get(u.id) || []),
     attempts: attM.get(u.id) || [],
   }));
   const known = new Set(studentsPage.rows.map((r) => r.id));
@@ -2860,6 +3008,20 @@ async function viewAdmin() {
             <div class="field"><label>عنوان الكويز</label>
               <input id="aq-title" required placeholder="مثال: Quiz 1 — Chapter 1"></div>
           </div>
+          <div class="field"><label>نوع الكويز</label>
+            <select id="aq-type">
+              <option value="internal">⚡ كويز داخل المنصة (أسئلة وتصحيح فوري)</option>
+              <option value="external">🔗 امتحان خارجي برابط (Google Forms أو غيره)</option>
+            </select></div>
+          <div class="field hidden" id="aq-external-field">
+            <label>رابط الامتحان الخارجي (Google Forms)</label>
+            <input id="aq-external-url" type="url" dir="ltr" style="text-align:left"
+              placeholder="https://docs.google.com/forms/d/e/.../viewform">
+            <p style="color:var(--muted);line-height:1.9;margin-top:6px">
+              الصق رابط النموذج (مش رابط التعديل /edit). روابط Google Forms الكاملة
+              بتظهر جوه المنصة، والروابط المختصرة forms.gle أو أي موقع تاني بتفتح
+              في تاب جديد. الطالب بيحل ويسلّم في النموذج، وبعدين يضغط
+              «سجّل إني خلصت» فتتسجل عنده ✅ — النتيجة نفسها عندك في النموذج.</p></div>
           <div class="grid2">
             <div class="field"><label>المدة بالدقائق (0 = بدون مؤقت)</label>
               <input id="aq-duration" type="number" value="15" min="0" max="600"></div>
@@ -2873,8 +3035,8 @@ async function viewAdmin() {
             🏆 امتحان نهائي — محاولة واحدة فقط، والإجابات الصحيحة لا تظهر للطالب بعد التسليم</label></div>
           <div class="field"><label>وصف الكويز</label><textarea id="aq-desc" rows="2"></textarea></div>
           <div id="aq-questions"></div>
-          <button class="btn btn-ghost" type="button" data-action="quiz-add-q">➕ إضافة سؤال</button>
-          <button class="btn btn-gold" type="submit" style="margin-inline-start:10px">⚡ نشر الكويز</button>
+          <button class="btn btn-ghost" type="button" id="aq-add-q" data-action="quiz-add-q">➕ إضافة سؤال</button>
+          <button class="btn btn-gold" type="submit" id="aq-submit" style="margin-inline-start:10px">⚡ نشر الكويز</button>
         </form>
       </div>`);
   }
@@ -3133,10 +3295,12 @@ async function viewAdmin() {
         <div class="list">
           ${content.lectures.map((l) => row("🎬", l, "lectures")).join("")}
           ${content.files.map((f) => row("📁", f, "files")).join("")}
-          ${content.quizzes.map((q) => `<div class="row"><div class="ic">⚡</div>
-            <div class="meta"><b>${esc(q.title)}</b><span>${esc(c.title)}</span></div>
-            <button class="btn btn-gold btn-sm" data-action="edit-quiz-answers"
-              data-id="${q.id}" data-course="${c.id}">✏️ الإجابات</button>
+          ${content.quizzes.map((q) => `<div class="row"><div class="ic">${(q.questions || []).length ? "⚡" : "🔗"}</div>
+            <div class="meta"><b>${esc(q.title)}</b><span>${esc(c.title)}${q.externalUrl ? " • 🔗 امتحان خارجي" : ""}</span></div>
+            ${(q.questions || []).length ? `<button class="btn btn-gold btn-sm" data-action="edit-quiz-answers"
+              data-id="${q.id}" data-course="${c.id}">✏️ الإجابات</button>` : ""}
+            <button class="btn btn-ghost btn-sm" data-action="edit-quiz-external"
+              data-id="${q.id}" data-course="${c.id}">🔗 رابط خارجي</button>
             <button class="btn btn-danger btn-sm" data-action="delete-content"
               data-kind="quizzes" data-id="${q.id}" data-course="${c.id}" data-key="">حذف</button></div>`).join("")}
           ${!content.lectures.length && !content.files.length && !content.quizzes.length
@@ -3524,8 +3688,47 @@ function bindAdminForms() {
   const quizForm = $("admin-quiz-form");
   if (quizForm) {
     addQuizQuestionBlock();
+    const syncQuizType = () => {
+      const external = $("aq-type")?.value === "external";
+      $("aq-external-field")?.classList.toggle("hidden", !external);
+      $("aq-questions")?.classList.toggle("hidden", external);
+      $("aq-add-q")?.classList.toggle("hidden", external);
+      for (const id of ["aq-duration", "aq-pass", "aq-max-attempts", "aq-final"])
+        $(id)?.closest(".field")?.classList.toggle("hidden", external);
+      const submitBtn = $("aq-submit");
+      if (submitBtn) submitBtn.textContent = external
+        ? "🔗 نشر الامتحان الخارجي" : "⚡ نشر الكويز";
+    };
+    $("aq-type")?.addEventListener("change", syncQuizType);
+    syncQuizType();
     quizForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if ($("aq-type")?.value === "external") {
+        const info = normalizeExternalExamUrl($("aq-external-url").value);
+        if (!info) { toast("⚠️ الصق رابط امتحان خارجي صحيح (https) — مثال: رابط Google Forms"); return; }
+        const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+        const ref = doc(collection(fb.db, "quizzes"));
+        const courseId = $("aq-course").value;
+        try {
+          await setDoc(ref, {
+            courseId, title: $("aq-title").value.trim(),
+            type: "external", externalUrl: info.url,
+            externalProvider: info.provider, embedUrl: info.embedUrl,
+            duration: 0, passScore: 0, maxAttempts: 0, isFinal: false,
+            description: $("aq-desc").value.trim(), published: true,
+            questions: [], answerSalt: "", answerHashes: [],
+            gradingMode: "external_link",
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          });
+          await audit("quiz_created", { courseId, quizId: ref.id, external: true });
+          toast(info.embedUrl
+            ? "🔗 تم نشر الامتحان الخارجي — هيظهر جوه المنصة للطلاب"
+            : "🔗 تم نشر الامتحان الخارجي — هيفتح للطلاب في تاب جديد");
+          contentCache.delete(courseId);
+          await refreshAll(); render();
+        } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الامتحان الخارجي"}`); }
+        return;
+      }
       const blocks = [...document.querySelectorAll(".builder-q")];
       const questions = blocks.map((b) => ({
         q: b.querySelector(".bq-text").value.trim(),
@@ -3553,6 +3756,7 @@ function bindAdminForms() {
           maxAttempts: isFinal ? 1 : (parseInt($("aq-max-attempts").value, 10) || 0),
           isFinal,
           description: $("aq-desc").value.trim(), published: true,
+          type: "internal", externalUrl: "", externalProvider: "", embedUrl: "",
           questions: questions.map(({ q, options }) => ({ q, options })),
           answerSalt, answerHashes, gradingMode: "spark_hash",
           createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
@@ -3755,7 +3959,8 @@ document.addEventListener("click", async (e) => {
   else if (action === "open-course") { courseTab = "lectures"; go(`#/course/${el.dataset.id}`); }
   else if (action === "course-tab") { courseTab = el.dataset.tab; render(); }
   else if (action === "catalog-filter") { catalogFilter.mode = el.dataset.mode; render(); }
-  else if (action === "play-lecture" || action === "open-file" || action === "open-quiz") {
+  else if (action === "play-lecture" || action === "open-file" || action === "open-quiz"
+      || action === "open-external-exam") {
     const content = await loadCourseContent(el.dataset.course);
     if (action === "play-lecture") {
       const l = content.lectures.find((x) => x.id === el.dataset.id);
@@ -3765,7 +3970,8 @@ document.addEventListener("click", async (e) => {
       if (f) openFile(f);
     } else {
       const q = content.quizzes.find((x) => x.id === el.dataset.id);
-      if (q) openQuiz(q);
+      if (q && action === "open-external-exam") openExternalExam(q);
+      else if (q) openQuiz(q);
     }
   }
   else if (action === "quiz-opt") {
@@ -3781,6 +3987,12 @@ document.addEventListener("click", async (e) => {
     el.closest(".qblock")?.classList.add("answered");
   }
   else if (action === "quiz-submit") submitQuiz(false);
+  else if (action === "external-exam-done") {
+    const content = await loadCourseContent(el.dataset.course).catch(() => ({ quizzes: [] }));
+    const q = content.quizzes.find((x) => x.id === el.dataset.id);
+    await markExternalExamDone(el.dataset.course, el.dataset.id, q?.title || "");
+  }
+  else if (action === "edit-quiz-external") openEditQuizExternal(el.dataset.id);
   else if (action === "admin-tab") { adminTab = el.dataset.tab; render(); }
   else if (action === "quiz-add-q") addQuizQuestionBlock();
   else if (action === "quiz-remove-q") el.closest(".builder-q")?.remove();
@@ -3846,7 +4058,7 @@ document.addEventListener("click", async (e) => {
       for (const u of users) {
         const enrolled = (enrM.get(u.id) || []).filter((e) => e.status === "active")
           .map((e) => courseById(e.courseId)?.title || e.courseId).join(" | ");
-        const completed = (progM.get(u.id) || []).filter((p) => p.completed).length;
+        const completed = completedLectures(progM.get(u.id) || []);
         const atts = attM.get(u.id) || [];
         const avg = atts.length
           ? Math.round(atts.reduce((s, a) => s + (a.percent || 0), 0) / atts.length) : "";

@@ -963,3 +963,11 @@ table tr:hover td{background:#eff8ff}
   .continue-row,.lecture-row,.file-row,.quiz-row,.quiz-question .opt,
   .course-progress-panel .progressbar i,.quiz-progress .progressbar i{transition:none}
 }
+
+/* External exams (Google Forms link) */
+.external-exam-frame{width:100%;height:min(72vh,760px);border:1.5px solid var(--q-line);
+  border-radius:20px;background:#fff}
+.external-exam-actions{display:flex;gap:10px;flex-wrap:wrap}
+.external-exam-actions .btn{flex:1;min-width:220px;text-align:center}
+@media(max-width:760px){.external-exam-frame{height:68vh;border-radius:16px}
+  .external-exam-actions .btn{min-width:0;width:100%}}
