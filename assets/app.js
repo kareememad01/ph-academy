@@ -1349,11 +1349,11 @@ async function openLecture(lecture) {
     $("player-area").innerHTML = `
       <div class="pro-player"><iframe src="https://drive.google.com/file/d/${esc(did)}/preview"
         title="${esc(lecture.title)}" allow="autoplay" allowfullscreen></iframe></div>
-      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        ${isAdmin ? `<span class="badge">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
-          : done ? `<span class="badge teal">✅ مكتملة</span>`
-          : `<button class="btn btn-emerald btn-sm" data-action="yt-complete" data-id="${lecture.id}">✅ سجّل إني شاهدت المحاضرة</button>`}
-        <span class="badge teal">📁 تشغيل من جوجل درايف داخل المنصة</span>
+      <div class="lecture-actions">
+        ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+          : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
+          : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
+        <span class="lecture-action lecture-action-secondary"><span class="la-ic">▶</span> تشغيل من جوجل درايف داخل المنصة</span>
       </div>`;
     return;
   }
@@ -1375,11 +1375,11 @@ async function openLecture(lecture) {
           title="${esc(lecture.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe>
       </div>
-      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        ${isAdmin ? `<span class="badge">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
-          : done ? `<span class="badge teal">✅ مكتملة</span>`
-          : `<button class="btn btn-emerald btn-sm" data-action="yt-complete" data-id="${lecture.id}">✅ سجّل إني شاهدت المحاضرة</button>`}
-        <span class="badge teal">▶️ تشغيل داخل المنصة</span>
+      <div class="lecture-actions">
+        ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+          : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
+          : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
+        <span class="lecture-action lecture-action-secondary"><span class="la-ic">▶</span> تشغيل داخل المنصة</span>
       </div>`;
     return;
   }
@@ -1499,8 +1499,8 @@ async function openFile(file) {
     recordFileView(file);
     $("file-area").innerHTML = `
       <iframe class="doc" src="https://drive.google.com/file/d/${esc(id)}/preview" title="${esc(file.title)}"></iframe>
-      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
-        <a class="btn btn-emerald" href="https://drive.google.com/file/d/${esc(id)}/view" target="_blank" rel="noopener">📁 فتح الملف على جوجل درايف</a>
+      <div class="lecture-actions">
+        <a class="btn btn-emerald lecture-action lecture-action-primary" href="https://drive.google.com/file/d/${esc(id)}/view" target="_blank" rel="noopener">📁 فتح الملف على جوجل درايف</a>
       </div>`;
     return;
   }
@@ -1537,7 +1537,7 @@ async function openFile(file) {
             ? `<audio class="player" controls src="${esc(url)}"></audio>`
             : `<p style="color:var(--muted);line-height:1.9">هذا النوع يُفتح بصيغته الأصلية من الزر التالي.</p>`;
     $("file-area").innerHTML = `${preview}
-      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+      <div class="lecture-actions">
         <a class="btn btn-emerald" href="${esc(url)}" download="${esc(file.fileName || "")}"
            target="_blank" rel="noopener">📥 تحميل الملف الأصلي ${fmtSize(file.sizeBytes)}</a>
       </div>`;
