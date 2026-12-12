@@ -229,13 +229,17 @@ const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : (v |
 const fmtDate = (v) => tsMs(v) ? new Date(tsMs(v)).toLocaleDateString("ar-EG") : "—";
 const extractYoutubeId = (u) => {
   const s = String(u || "").trim();
-  const m = s.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
-  if (m) return m[1];
-  return /^[A-Za-z0-9_-]{11}$/.test(s) ? s : "";
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  // watch (any param order) / embed / shorts / live / v / youtu.be /
+  // music + m. subdomains / youtube-nocookie — all common paste shapes.
+  const m = s.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?[^#\s]*?\bv=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+  return m ? m[1] : "";
 };
 const extractDriveId = (u) => {
-  const s = String(u || "");
-  const m = s.match(/\/d\/([A-Za-z0-9_-]+)/) || s.match(/[?&]id=([A-Za-z0-9_-]+)/);
+  const s = String(u || "").trim();
+  if (/^[A-Za-z0-9_-]{20,}$/.test(s)) return s; // bare file id pasted alone
+  if (/drive\.google\.com\/drive\/folders\//i.test(s)) return ""; // folder != playable file
+  const m = s.match(/\/(?:file\/)?d\/([A-Za-z0-9_-]+)/) || s.match(/[?&]id=([A-Za-z0-9_-]+)/);
   return m ? m[1] : "";
 };
 // Downscale an image chosen in a file input (max dimension, JPEG) so it
@@ -338,6 +342,7 @@ async function initFirebase() {
       profile = null; isAdmin = false; isOwner = false; isModerator = false;
       enrollments = new Map(); progress = new Map(); attempts = [];
       notifications = []; contentCache = new Map();
+      stopNotificationWatcher();
       await loadCatalog().catch(() => { courses = []; });
       render();
       return;
@@ -450,6 +455,7 @@ async function refreshAll() {
   await loadNotifications().catch(() => { notifications = []; });
   homePackages = await queryDocs("packages", []).catch(() => []);
   await syncLeaderboard().catch(() => {});
+  startNotificationWatcher();
 }
 
 async function loadNotifications() {
@@ -1012,49 +1018,118 @@ const go = (hash) => { if (location.hash === hash) { parseRoute(); render(); } e
 // VAPID public key (safe to ship in the app); the private key never leaves
 // the server.
 const VAPID_PUBLIC_KEY = "BIBdcLuTUtsUF3QVxMsLbUMzxkMoSqMtlKwUiziUvWGIkcC7YSVr-f8bnKO_v5nDLTjMam0X1nSBjT-FshS3w7I";
-let pushState = "unknown"; // enabled | denied | unsupported | unknown
+let pushState = "unknown"; // enabled | local | denied | unsupported | unknown
 function urlBase64ToUint8Array(base64) {
   const padding = "=".repeat((4 - (base64.length % 4)) % 4);
   const b64 = (base64 + padding).replace(/-/g, "+").replace(/_/g, "/");
   const raw = atob(b64);
   return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
 }
-async function refreshPushState() {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !user) { pushState = "unsupported"; return; }
+const withTimeout = (promise, ms, msg) => Promise.race([
+  promise, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+/* Register (or recover) the service worker explicitly: awaiting
+ * navigator.serviceWorker.ready alone hangs forever if the boot-time
+ * registration failed, which made the enable button silently do nothing. */
+async function ensureServiceWorker() {
+  if (!("serviceWorker" in navigator)) throw new Error("المتصفح لا يدعم Service Worker");
+  let reg = await navigator.serviceWorker.getRegistration("./").catch(() => null);
+  if (!reg) reg = await withTimeout(
+    navigator.serviceWorker.register("./service-worker.js"), 10000,
+    "تعذر تسجيل خدمة الإشعارات — حدّث الصفحة وحاول تاني");
+  await withTimeout(navigator.serviceWorker.ready, 10000,
+    "خدمة الإشعارات لسه بتجهز — حدّث الصفحة وحاول تاني").catch(() => reg);
+  return reg;
+}
+async function showDeviceNotification(title, body, url = "./#/notifications") {
+  // Works for Web Push devices AND as the in-app fallback (app open or in
+  // a background tab) when no push server has sent anything yet.
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await ensureServiceWorker();
+    await reg.showNotification(title || "منصة ترياق", {
+      body: body || "", icon: "./assets/icon-192.png", badge: "./assets/icon-192.png",
+      tag: "teryaq-" + Date.now(), data: { url },
+    });
+    return true;
+  } catch {
+    try { new Notification(title || "منصة ترياق", { body: body || "" }); return true; }
+    catch { return false; }
+  }
+}
+async function refreshPushState() {
+  if (!user) { pushState = "unknown"; return; }
+  if (!("Notification" in window)) { pushState = "unsupported"; return; }
+  if (Notification.permission === "denied") { pushState = "denied"; return; }
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    // e.g. iPhone Safari before "Add to Home Screen": local/in-app only.
+    pushState = Notification.permission === "granted" ? "local" : "unsupported";
+    return;
+  }
+  try {
+    const reg = await ensureServiceWorker();
     const sub = await reg.pushManager.getSubscription();
-    pushState = sub ? "enabled" : (Notification.permission === "denied" ? "denied" : "unknown");
+    pushState = sub ? "enabled" : "unknown";
   } catch { pushState = "unknown"; }
 }
 async function enablePush() {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-    toast("⚠️ جهازك أو متصفحك لا يدعم إشعارات الموبايل"); return;
+  if (!user) { toast("⚠️ سجّل دخولك الأول عشان تفعّل الإشعارات على جهازك"); return; }
+  if (!("Notification" in window)) {
+    toast("⚠️ جهازك أو متصفحك لا يدعم الإشعارات — على الآيفون: شارك ← إضافة إلى الشاشة الرئيسية، وافتح المنصة من الأيقونة ثم فعّل الإشعارات");
+    return;
   }
   try {
     const perm = await Notification.requestPermission();
     if (perm !== "granted") {
-      toast("⛔ الإشعارات مرفوضة — فعّلها من إعدادات المتصفح للموقع");
+      toast("⛔ الإشعارات مرفوضة — فعّلها من إعدادات المتصفح للموقع (أيقونة القفل جنب الرابط ← الإشعارات ← سماح)");
       pushState = "denied"; render(); return;
     }
-    const reg = await navigator.serviceWorker.ready;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      // No Web Push here: in-app notifications still arrive live while the
+      // platform is open/background tab (see startNotificationWatcher).
+      pushState = "local";
+      await showDeviceNotification("منصة ترياق", "تم تفعيل إشعارات المنصة على جهازك");
+      toast("🔔 اتفعّلت إشعارات المنصة — هتوصلك طول ما المنصة مفتوحة. للإشعارات والمنصة مقفولة ثبّت المنصة على الشاشة الرئيسية");
+      render(); return;
+    }
+    const reg = await ensureServiceWorker();
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) sub = await reg.pushManager.subscribe({
+    const subscribe = () => reg.pushManager.subscribe({
       userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
     });
-    const { doc, setDoc, serverTimestamp } = fb.api.fs;
-    await setDoc(doc(fb.db, "pushSubscriptions", user.uid), {
-      uid: user.uid, subscription: sub.toJSON(), updatedAt: serverTimestamp(),
-    });
+    if (!sub) {
+      try { sub = await subscribe(); }
+      catch (e) {
+        // Stale subscription made with a different VAPID key blocks subscribe.
+        if (e && e.name === "InvalidStateError") {
+          const old = await reg.pushManager.getSubscription().catch(() => null);
+          if (old) await old.unsubscribe().catch(() => {});
+          sub = await subscribe();
+        } else throw e;
+      }
+    }
+    let saved = true;
+    try {
+      const { doc, setDoc, serverTimestamp } = fb.api.fs;
+      await setDoc(doc(fb.db, "pushSubscriptions", user.uid), {
+        uid: user.uid, subscription: sub.toJSON(), updatedAt: serverTimestamp(),
+      });
+    } catch { saved = false; }
     pushState = "enabled";
-    toast("🔔 تم تفعيل إشعارات الموبايل — هتوصلك على جهازك زي الواتساب حتى لو التطبيق مقفول");
+    await showDeviceNotification("منصة ترياق", "تم تفعيل إشعارات الموبايل على جهازك");
+    toast(saved
+      ? "🔔 تم تفعيل إشعارات الموبايل — جرّبنا إشعار دلوقتي، وإشعارات المنصة هتوصلك على جهازك"
+      : "🔔 الإشعارات اتفعّلت على الجهاز، بس حفظ الاشتراك في حسابك فشل — إشعارات المنصة هتوصلك طول ما هي مفتوحة، وحاول تفعّل تاني بعد شوية");
     render();
-  } catch (e) { toast(`⚠️ تعذر تفعيل الإشعارات (${e.message || "خطأ غير معروف"})`); }
+  } catch (e) {
+    const msg = e && e.name === "NotAllowedError"
+      ? "المتصفح رفض تفعيل الإشعارات — فعّلها من إعدادات الموقع في المتصفح"
+      : (e.message || "خطأ غير معروف");
+    toast(`⚠️ تعذر تفعيل الإشعارات: ${msg}`);
+  }
 }
 async function disablePush() {
   try {
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
+    const reg = await ensureServiceWorker();
+    const sub = await reg.pushManager?.getSubscription();
     if (sub) await sub.unsubscribe().catch(() => {});
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, "pushSubscriptions", user.uid)).catch(() => {});
@@ -1064,8 +1139,11 @@ async function disablePush() {
   render();
 }
 function pushButton() {
-  if (pushState === "unsupported") return "";
-  if (pushState === "enabled") return `<button class="btn btn-ghost btn-sm" data-action="disable-push">🔕 إشعارات الموبايل مفعّلة — إيقاف</button>`;
+  if (!user) return "";
+  if (pushState === "enabled" || pushState === "local")
+    return `<button class="btn btn-ghost btn-sm" data-action="disable-push">🔕 إشعارات الموبايل مفعّلة — إيقاف</button>`;
+  if (pushState === "denied")
+    return `<button class="btn btn-ghost btn-sm" data-action="enable-push">🔔 الإشعارات مرفوضة من المتصفح — اضغط لمعرفة التفعيل</button>`;
   return `<button class="btn btn-emerald btn-sm" data-action="enable-push">🔔 فعّل إشعارات الموبايل على جهازك</button>`;
 }
 /* Banner shown at the top of every page for logged-in users who have not
@@ -1082,6 +1160,46 @@ function pushBanner() {
       <button class="btn btn-emerald btn-sm" data-action="enable-push">تفعيل</button>
       <button class="btn btn-ghost btn-sm" data-action="dismiss-push">مش دلوقتي</button>
     </span></div>`;
+}
+
+/* In-app notification fallback: there is no push-sending server on the
+ * free plan yet, so broadcasts alone never reach a closed app. While the
+ * platform is open (even a background tab) we listen live to Firestore
+ * and surface each NEW announcement as a device notification / toast. */
+let notifUnsubs = [];
+let seenNotifIds = null; // seeded on first snapshot: no spam for old items
+function stopNotificationWatcher() {
+  notifUnsubs.forEach((u) => { try { u(); } catch {} });
+  notifUnsubs = []; seenNotifIds = null;
+}
+function startNotificationWatcher() {
+  stopNotificationWatcher();
+  if (!fb || !user || !fb.api.fs.onSnapshot) return;
+  const { collection, query, where, orderBy, limit, onSnapshot } = fb.api.fs;
+  const scopes = [null, ...enrollments.keys()];
+  if (isAdmin) scopes.push(...courses.map((c) => c.id));
+  seenNotifIds = new Set(notifications.map((n) => n.id));
+  [...new Set(scopes)].slice(0, 12).forEach((courseId) => {
+    const q = query(collection(fb.db, "notifications"),
+      where("courseId", "==", courseId), orderBy("createdAt", "desc"), limit(10));
+    const unsub = onSnapshot(q, (snap) => {
+      let changed = false;
+      snap.docChanges().forEach((ch) => {
+        if (ch.type !== "added") return;
+        const n = { id: ch.doc.id, ...ch.doc.data() };
+        if (seenNotifIds.has(n.id)) return;
+        seenNotifIds.add(n.id); changed = true;
+        if (!notifications.some((x) => x.id === n.id)) notifications.unshift(n);
+        if ("Notification" in window && Notification.permission === "granted") {
+          showDeviceNotification(n.title || "إشعار جديد من منصة ترياق", n.body || "");
+        } else {
+          toast(`🔔 ${n.title || "إشعار جديد"}${n.body ? " — " + n.body : ""}`);
+        }
+      });
+      if (changed && route.name === "notifications") render();
+    }, () => {}); // permission/index errors: in-app page still loads on demand
+    notifUnsubs.push(unsub);
+  });
 }
 
 /* ---------------- auth ---------------- */
@@ -1349,7 +1467,7 @@ async function enrollOpenCourse(course) {
 
 /* ---------------- media Worker (direct upload/playback) ---------------- */
 const mediaReady = () => !!MEDIA_WORKER_URL;
-const MEDIA_SETUP_MSG = "⚠️ رفع وتشغيل الوسائط لسه بيجهز: تخزين الملفات المباشر غير مربوط بعد (خطوة إعداد واحدة من الأدمن). باقي المنصة شغال بالكامل.";
+const MEDIA_SETUP_MSG = "⚠️ الفيديو ده مرفوع مباشرة وتخزين الملفات لسه مش مربوط، فمش هيشتغل دلوقتي. الحل المؤقت للأدمن: ارفع المحاضرة برابط يوتيوب (غير مدرج) أو جوجل درايف وهتشتغل فورًا جوه المنصة. باقي المنصة شغال بالكامل.";
 async function mediaPost(path, body) {
   const token = await user.getIdToken();
   const res = await fetch(`${MEDIA_WORKER_URL}${path}`, {
@@ -1455,7 +1573,9 @@ async function openLecture(lecture) {
   // YouTube (unlisted) lecture: embedded player INSIDE the platform —
   // the student never leaves for the YouTube app. Related videos are
   // reduced (rel=0, modest branding); they can't be blocked entirely.
-  if (lecture.driveId || lecture.driveUrl) {
+  const driveId0 = lecture.driveId || extractDriveId(lecture.driveUrl || lecture.videoUrl || lecture.url || "");
+  const youtubeId0 = lecture.youtubeId || extractYoutubeId(lecture.youtubeUrl || lecture.videoUrl || lecture.url || "");
+  if (driveId0 || lecture.driveUrl) {
     const course = courseById(lecture.courseId);
     if (!hasLectureAccess(lecture, course)) {
       $("player-area").innerHTML = `<div class="notice">🔒 هذه المحاضرة غير مفعّلة عندك.</div>
@@ -1466,19 +1586,26 @@ async function openLecture(lecture) {
     }
     if (isAdmin) await ensureAdminEnrollment(lecture.courseId);
     const done = progress.get(lecture.id)?.completed;
-    const did = lecture.driveId || extractDriveId(lecture.driveUrl);
+    const did = driveId0;
+    if (!did) {
+      $("player-area").innerHTML = `<div class="notice red">⚠️ رابط جوجل درايف لهذه المحاضرة غير صحيح — لازم يكون رابط ملف فيديو (مش فولدر). تواصل مع الأدمن لتصحيح الرابط.</div>`;
+      return;
+    }
     $("player-area").innerHTML = `
       <div class="pro-player"><iframe src="https://drive.google.com/file/d/${esc(did)}/preview"
-        title="${esc(lecture.title)}" allow="autoplay" allowfullscreen></iframe></div>
+        title="${esc(lecture.title)}" allow="autoplay; fullscreen; picture-in-picture"
+        allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+      <p style="color:var(--muted);font-size:.9em;margin:8px 0 0">لو ظهرت رسالة طلب إذن أو الفيديو مشتغلش: الملف لازم يكون مشاركًا «أي شخص لديه الرابط» على درايف — أو افتحه من الزرار تحت.</p>
       <div class="lecture-actions">
         ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
           : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
           : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
-        <span class="lecture-action lecture-action-secondary"><span class="la-ic">▶</span> تشغيل من جوجل درايف داخل المنصة</span>
+        <a class="lecture-action lecture-action-secondary" href="https://drive.google.com/file/d/${esc(did)}/view" target="_blank" rel="noopener"><span class="la-ic">▶</span> مشتغلش؟ افتحه على جوجل درايف</a>
+        <button class="btn btn-ghost lecture-action" data-action="reload-lecture">↻ إعادة تحميل المشغل</button>
       </div>`;
     return;
   }
-  if (lecture.youtubeId) {
+  if (youtubeId0) {
     const course = courseById(lecture.courseId);
     if (!hasLectureAccess(lecture, course)) {
       $("player-area").innerHTML = `<div class="notice">🔒 هذه المحاضرة غير مفعّلة عندك.
@@ -1492,15 +1619,18 @@ async function openLecture(lecture) {
     const done = progress.get(lecture.id)?.completed;
     $("player-area").innerHTML = `
       <div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:14px;border:1px solid var(--line)">
-        <iframe src="https://www.youtube-nocookie.com/embed/${esc(lecture.youtubeId)}?rel=0&modestbranding=1"
-          title="${esc(lecture.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-          allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe>
+        <iframe src="https://www.youtube-nocookie.com/embed/${esc(youtubeId0)}?rel=0&modestbranding=1&playsinline=1"
+          title="${esc(lecture.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowfullscreen referrerpolicy="strict-origin-when-cross-origin"
+          style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe>
       </div>
+      <p style="color:var(--muted);font-size:.9em;margin:8px 0 0">لو ظهر «الفيديو غير متاح»: الفيديو لازم يكون «غير مدرج» (Unlisted) مش «خاص» على يوتيوب — أو افتحه من الزرار تحت.</p>
       <div class="lecture-actions">
         ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
           : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
           : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
-        <span class="lecture-action lecture-action-secondary"><span class="la-ic">▶</span> تشغيل داخل المنصة</span>
+        <a class="lecture-action lecture-action-secondary" href="https://www.youtube.com/watch?v=${esc(youtubeId0)}" target="_blank" rel="noopener"><span class="la-ic">▶</span> مشتغلش؟ افتحه على يوتيوب</a>
+        <button class="btn btn-ghost lecture-action" data-action="reload-lecture">↻ إعادة تحميل المشغل</button>
       </div>`;
     return;
   }
@@ -1581,6 +1711,13 @@ async function openLecture(lecture) {
         }, { once: true });
       } catch { toast("⚠️ تعذر تبديل الجودة"); }
     });
+    if (!isAudio) video.play?.().catch(() => toast("▶️ اضغط زر التشغيل لبدء المحاضرة"));
+    video.addEventListener("error", () => {
+      const area = $("player-area"); if (!area) return;
+      area.insertAdjacentHTML("beforeend",
+        `<div class="notice red" style="margin-top:10px">⚠️ تعذر تحميل الفيديو — راجع اتصالك وحاول تاني.
+         <button class="btn btn-ghost btn-sm" data-action="reload-lecture" style="margin-inline-start:8px">↻ إعادة المحاولة</button></div>`);
+    }, { once: true });
     video.addEventListener("timeupdate", () => { saveProgress(lecture, video); showBadge(); });
     video.addEventListener("pause", () => saveProgress(lecture, video, true));
     video.addEventListener("ended", () => { saveProgress(lecture, video, true); showBadge(); });
@@ -3261,7 +3398,7 @@ function bindAdminForms() {
       // plays embedded inside the platform (rel=0, modest branding).
       if (source === "youtube") {
         const youtubeId = extractYoutubeId($("al-youtube").value);
-        if (!youtubeId) { toast("⚠️ حط رابط يوتيوب صحيح (أو كود الفيديو)"); btn.disabled = false; return; }
+        if (!youtubeId) { toast("⚠️ حط رابط يوتيوب صحيح وخلي الفيديو غير مدرج (Unlisted) مش خاص"); btn.disabled = false; return; }
         await setDoc(ref, {
           courseId, title: $("al-title").value.trim(),
           chapter: $("al-chapter").value.trim(), duration: $("al-duration").value.trim(),
@@ -3282,7 +3419,7 @@ function bindAdminForms() {
       if (source === "drive") {
         const driveUrl = $("al-drive").value.trim();
         const driveId = extractDriveId(driveUrl);
-        if (!driveId) { toast("⚠️ حط رابط جوجل درايف صحيح"); btn.disabled = false; return; }
+        if (!driveId) { toast("⚠️ حط رابط ملف فيديو على جوجل درايف (مش فولدر) وخليه مشاركًا: أي شخص لديه الرابط"); btn.disabled = false; return; }
         await setDoc(ref, {
           courseId, title: $("al-title").value.trim(),
           chapter: $("al-chapter").value.trim(), duration: $("al-duration").value.trim(),
@@ -3350,7 +3487,7 @@ function bindAdminForms() {
       // the Drive file directly from the platform.
       if (driveUrl) {
         const driveId = extractDriveId(driveUrl);
-        if (!driveId) { toast("⚠️ حط رابط جوجل درايف صحيح"); btn.disabled = false; return; }
+        if (!driveId) { toast("⚠️ حط رابط ملف فيديو على جوجل درايف (مش فولدر) وخليه مشاركًا: أي شخص لديه الرابط"); btn.disabled = false; return; }
         await setDoc(ref, {
           courseId, title: $("af-title").value.trim(), category: $("af-category").value,
           description: $("af-desc").value.trim(), richContent, published: true,
@@ -3492,7 +3629,7 @@ function bindAdminForms() {
           createdAt: serverTimestamp(), sentAt: null, sentCount: 0,
         });
       }
-      toast("🔔 تم نشر الإشعار");
+      toast("🔔 تم نشر الإشعار — هيوصل فورًا داخل المنصة، وللأجهزة المفعّلة طول ما المنصة مفتوحة");
       await loadNotifications(); render();
     } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الإشعار"}`); }
   });
@@ -3775,6 +3912,7 @@ document.addEventListener("click", async (e) => {
     toast("✅ تم تأكيد الدفع وتفعيل الاشتراك للطالب");
     render();
   }
+  else if (action === "reload-lecture") { if (currentLecture) openLecture(currentLecture); }
   else if (action === "enable-push") enablePush();
   else if (action === "disable-push") disablePush();
   else if (action === "dismiss-push") {
