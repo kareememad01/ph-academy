@@ -1,6 +1,6 @@
 /* PH Academy service worker: cache ONLY the static app shell.
  * Never cache Firebase Auth/Firestore responses or private media. */
-const CACHE = "ph-academy-shell-v30";
+const CACHE = "ph-academy-shell-v31";
 const SHELL = [
   "./",
   "./index.html",
