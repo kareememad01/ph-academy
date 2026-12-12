@@ -26,9 +26,129 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let toastTimer = null;
 function toast(msg) {
-  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  const t = $("toast"); t.textContent = String(msg).replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]+\s*/gu, ""); t.style.display = "block";
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = "none"; }, 4200);
 }
+
+
+/* ---------------- professional SVG icons (replaces emoji UI) ----------------
+   Templates keep short emoji markers; iconify() swaps them for crisp inline
+   SVG in the DOM (incl. dynamically injected modal/player/nav content via a
+   batched MutationObserver). Toasts/options/placeholders strip emoji. */
+const ICON_PATHS = {
+  home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/>',
+  book:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+  grad:'<path d="M12 4 2 9l10 5 10-5z"/><path d="M6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/><path d="M22 9v5"/>',
+  trophy:'<path d="M8 21h8M12 17v4"/><path d="M7 4h10v6a5 5 0 0 1-10 0z"/><path d="M7 6H4a2 2 0 0 0 2 4h1M17 6h3a2 2 0 0 1-2 4h-1"/>',
+  medal:'<circle cx="12" cy="14" r="6"/><path d="M8.5 9 6 2h4l2 4 2-4h4l-2.5 7"/><path d="m12 11 1 2 2.2.3-1.6 1.5.4 2.2-2-1-2 1 .4-2.2L8.8 13.3 11 13z"/>',
+  bell:'<path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>',
+  bellOff:'<path d="M8.7 3A6 6 0 0 1 18 8c0 7 3 8 3 8H8"/><path d="M6.3 6.3C6.1 7.1 6 8 6 8c0 7-3 8-3 8h14"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/><path d="m3 3 18 18"/>',
+  crown:'<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-1.6 10H4.6z"/><path d="M5 21h14"/>',
+  shield:'<path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/>',
+  lock:'<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  key:'<circle cx="8" cy="15" r="4.5"/><path d="m11.2 11.8 8.3-8.3M17 6l3 3M14 9l2.5 2.5"/>',
+  card:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
+  phone:'<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8.1 10a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.9.5 2.9.7a2 2 0 0 1 1.6 1.9z"/>',
+  smartphone:'<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  camera:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  send:'<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+  mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
+  clipboard:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/>',
+  message:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/>',
+  edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  chart:'<path d="M3 3v18h18"/><path d="m7 15 4-5 3 3 5-7"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  film:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/>',
+  play:'<circle cx="12" cy="12" r="9"/><path d="m10 8.5 6 3.5-6 3.5z"/>',
+  package:'<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  trash:'<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 11v6M14 11v6"/>',
+  download:'<path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  upload:'<path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+  id:'<rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="11" r="2"/><path d="M5.5 17c.6-1.4 1.4-2 2.5-2s1.9.6 2.5 2M14 10h5M14 14h5"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+  logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
+  pill:'<path d="m10.5 3.5 10 10a4.95 4.95 0 0 1-7 7l-10-10a4.95 4.95 0 0 1 7-7z"/><path d="m7 10 7 7"/>',
+  steth:'<path d="M5 3v6a5 5 0 0 0 10 0V3"/><path d="M5 3H3M15 3h2M10 14v2a5 5 0 0 0 5 5h1a4 4 0 0 0 4-4v-2"/><circle cx="20" cy="12" r="2.5"/>',
+  flask:'<path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2"/><path d="M8.5 2h7M7.5 14h9"/>',
+  bolt:'<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check:'<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5.5"/>',
+  alert:'<path d="M12 3 2 21h20z"/><path d="M12 10v5M12 18.5h.01"/>',
+  ticket:'<path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6z"/><path d="M13 5v2M13 11v2M13 17v2"/>',
+  layers:'<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+  save:'<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/>',
+  refresh:'<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
+  activity:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  bulb:'<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
+  building:'<path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/><path d="M16 9h3a1 1 0 0 1 1 1v11M2 21h20"/><path d="M8 7h2M8 11h2M8 15h2M12 7h.01M12 11h.01M12 15h.01"/>',
+};
+const EMOJI_ICON = {
+  "🏠":"home","📚":"book","🎓":"grad","🏆":"trophy","🥇":"medal","🥈":"medal","🥉":"medal",
+  "🔔":"bell","🔕":"bellOff","👑":"crown","🛡":"shield","🔒":"lock","🔐":"lock","🔑":"key",
+  "💳":"card","📞":"phone","📱":"smartphone","📸":"camera","📩":"send","📧":"mail",
+  "📋":"clipboard","💬":"message","👤":"user","📝":"edit","📊":"chart","📈":"chart",
+  "📁":"folder","🗂":"folder","🎬":"film","▶":"play","📦":"package","🔍":"search",
+  "🗑":"trash","📥":"download","📤":"upload","🖼":"image","👁":"eye","📅":"calendar",
+  "🆔":"id","🌐":"globe","⚙":"settings","🚪":"logout","💊":"pill","🩺":"steth",
+  "🧪":"flask","⚗":"flask","⚡":"bolt","⏳":"clock","⏱":"clock","✅":"check","✔":"check",
+  "🎉":"check","⚠":"alert","🎟":"ticket","💾":"save","🔄":"refresh","💪":"activity",
+  "💡":"bulb","🏛":"building",
+};
+const EMOJI_RE = new RegExp(
+  "(" + Object.keys(EMOJI_ICON).sort((a,b)=>b.length-a.length)
+    .map((e)=>e.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|") + ")\\uFE0F?", "g");
+function iconSpan(name) {
+  const s = document.createElement("span");
+  s.className = "ui-icon"; s.setAttribute("aria-hidden", "true");
+  s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false">${ICON_PATHS[name] || ICON_PATHS.book}</svg>`;
+  return s;
+}
+function iconify(rootEl) {
+  if (!rootEl || rootEl.nodeType !== 1) return;
+  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => {
+      if (!EMOJI_RE.test(n.nodeValue)) { EMOJI_RE.lastIndex = 0; return NodeFilter.FILTER_REJECT; }
+      EMOJI_RE.lastIndex = 0;
+      return n.parentElement?.closest("option,script,style,textarea,select,.ui-icon")
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const frag = document.createDocumentFragment();
+    let last = 0, m;
+    EMOJI_RE.lastIndex = 0;
+    while ((m = EMOJI_RE.exec(node.nodeValue))) {
+      if (m.index > last) frag.appendChild(document.createTextNode(node.nodeValue.slice(last, m.index)));
+      frag.appendChild(iconSpan(EMOJI_ICON[m[1]]));
+      last = m.index + m[0].length;
+    }
+    if (last < node.nodeValue.length) frag.appendChild(document.createTextNode(node.nodeValue.slice(last)));
+    node.replaceWith(frag);
+  }
+}
+let iconQueue = [], iconScheduled = false;
+const iconObserver = new MutationObserver((records) => {
+  for (const r of records) for (const n of r.addedNodes)
+    if (n.nodeType === 1 && !n.classList?.contains("ui-icon")) iconQueue.push(n);
+  if (!iconQueue.length || iconScheduled) return;
+  iconScheduled = true;
+  requestAnimationFrame(() => {
+    const batch = iconQueue; iconQueue = []; iconScheduled = false;
+    iconObserver.disconnect();
+    batch.forEach(iconify);
+    iconObserver.observe(document.body, { childList: true, subtree: true });
+  });
+});
+iconObserver.observe(document.body, { childList: true, subtree: true });
+iconify(document.body);
 
 /* ---------------- professional UX: reveal, ripple, skeletons ----------------
    Pure presentation layer: never changes data, routes, or actions.
@@ -49,6 +169,7 @@ function skeletonHTML(kind = "page") {
 }
 function initUX(rootEl = document) {
   const instant = uxReducedMotion() || !("IntersectionObserver" in window) ||
+    window.innerWidth < 760 ||
     (route.name === "courses" && !!catalogFilter.q);
   document.documentElement.classList.toggle("ux-instant", instant);
   const targets = rootEl.querySelectorAll(
@@ -90,7 +211,7 @@ function initUX(rootEl = document) {
   }), 1400);
 }
 document.addEventListener("pointerdown", (e) => {
-  if (uxReducedMotion()) return;
+  if (uxReducedMotion() || window.matchMedia?.("(pointer: coarse)").matches) return;
   const el = e.target.closest(".btn,nav.main button,.tabs button,.theme-opt,.car-btn");
   if (!el || el.disabled) return;
   const r = el.getBoundingClientRect();
@@ -425,8 +546,8 @@ async function openPaySubscribe(kind, targetId, courseId) {
     <form id="pay-form">
       <div class="field"><label>طريقة الدفع</label>
         <select id="pay-method">
-          <option value="instapay">📱 InstaPay</option>
-          <option value="vodafone_cash">📞 فودافون كاش</option>
+          <option value="instapay">InstaPay</option>
+          <option value="vodafone_cash">فودافون كاش</option>
         </select></div>
       <div class="notice" id="pay-number-box" style="margin-bottom:14px"></div>
       <div class="field"><label>رقم التحويل / المرجع (من التطبيق بعد التحويل)</label>
@@ -852,7 +973,7 @@ function courseProgressPct(courseId, lectures) {
 function openModal(html, wide = false) {
   const box = $("modal-box");
   box.className = "modal-box" + (wide ? " wide" : "");
-  box.innerHTML = `<button class="x" data-action="close-modal" aria-label="إغلاق">✕</button>` + html;
+  box.innerHTML = `<button class="x" data-action="close-modal" aria-label="إغلاق"><svg class="ui-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` + html;
   $("modal").classList.add("open");
   initUX(box);
 }
@@ -966,7 +1087,7 @@ function pushBanner() {
 /* ---------------- auth ---------------- */
 function openAuth(tab = "login") {
   openModal(`
-    <img class="logo-sm" src="./assets/logo.jpg" alt="منصة ترياق">
+    <img class="logo-sm" src="./assets/teryaq-logo-320.jpg" width="128" height="128" decoding="async" alt="منصة ترياق">
     <h2 style="text-align:center">بوابة الدخول الموحدة</h2>
     <p style="text-align:center;color:var(--muted);margin-bottom:18px">منصة ترياق — حسابك وتقدمك على كل أجهزتك</p>
 
@@ -1530,7 +1651,7 @@ async function openFile(file) {
     const preview = mime === "application/pdf"
       ? `<iframe class="doc" src="${esc(url)}" title="${esc(file.title)}"></iframe>`
       : mime.startsWith("image/")
-        ? `<img src="${esc(url)}" alt="${esc(file.title)}" style="max-height:60vh;display:block;margin:0 auto;border-radius:14px">`
+        ? `<img loading="lazy" decoding="async" src="${esc(url)}" alt="${esc(file.title)}" style="max-height:60vh;display:block;margin:0 auto;border-radius:14px">`
         : mime.startsWith("video/")
           ? `<video class="player" controls playsinline src="${esc(url)}"></video>`
           : mime.startsWith("audio/")
@@ -1773,8 +1894,8 @@ function courseCard(course) {
   return `<article class="card">
     <div class="course-cover">
       ${course.coverImage
-        ? `<img class="cover-img" src="${course.coverImage}" alt="${esc(course.title)}">`
-        : `<img src="./assets/logo.jpg" alt="منصة ترياق">`}
+        ? `<img loading="lazy" decoding="async" class="cover-img" src="${course.coverImage}" alt="${esc(course.title)}">`
+        : `<img src="./assets/teryaq-logo-320.jpg" width="172" height="172" loading="lazy" decoding="async" alt="منصة ترياق">`}
       <span class="cover-badge badge">${esc(course.badge || "ترياق")}</span>
     </div>
     <div class="cbody">
@@ -1845,7 +1966,7 @@ function viewHome() {
         <span class="orbit-ring r1"></span><span class="orbit-ring r2"></span>
         <span class="spark s1"></span><span class="spark s2"></span>
         <span class="spark s3"></span><span class="spark s4"></span>
-        <img class="logo" src="./assets/logo.jpg" alt="">
+        <img class="logo" src="./assets/teryaq-logo-320.jpg" srcset="./assets/teryaq-logo-320.jpg 320w, ./assets/teryaq-logo.jpg 640w" sizes="(max-width:640px) 240px, 320px" width="320" height="320" decoding="async" alt="">
       </div>
       <div class="hero-chip chip-a"><span class="chip-ic">📈</span><span><b>متابعة تقدمك</b><small>محفوظ على كل أجهزتك</small></span></div>
       <div class="hero-chip chip-b"><span class="chip-ic">💊</span><span><b>محتوى عملي وتطبيقي</b><small>محاضرات وملفات وكويزات</small></span></div>
@@ -1920,8 +2041,8 @@ function viewHome() {
       const cover = p.coverImage || "";
       return `<article class="card">
       <div class="course-cover">
-        ${cover ? `<img class="cover-img" src="${cover}" alt="${esc(p.title)}">`
-          : `<img src="./assets/logo.jpg" alt="منصة ترياق">`}
+        ${cover ? `<img loading="lazy" decoding="async" class="cover-img" src="${cover}" alt="${esc(p.title)}">`
+          : `<img src="./assets/teryaq-logo-320.jpg" width="172" height="172" loading="lazy" decoding="async" alt="منصة ترياق">`}
         <span class="cover-badge badge">📦 باقة</span>
       </div>
       <div class="cbody">
@@ -2032,7 +2153,7 @@ function viewCourses() {
     <h2>📚 كل <span class="accent">الكورسات</span></h2>
     <p class="sub">ابحث وفلتر، وفعّل كورسك بكود الاشتراك.</p>
     <div class="toolbar">
-      <div class="grow"><input id="catalog-search" class="searchbox" placeholder="🔍 ابحث عن كورس..."
+      <div class="grow"><input id="catalog-search" class="searchbox" placeholder="ابحث عن كورس..."
         value="${esc(catalogFilter.q)}"></div>
       <button class="btn btn-gold" data-action="redeem" data-id="">🔑 تفعيل بكود</button>
     </div>
@@ -2264,7 +2385,7 @@ async function viewLeaderboard() {
   await loadLeaderboard().catch(() => {});
   const { points } = calcPoints();
   const myRank = leaderboardRows.findIndex((r) => r.uid === user.uid) + 1;
-  const medals = ["🥇", "🥈", "🥉"];
+  const medals = [1,2,3].map((n) => `<span class="medal medal-${n}">🥇</span>`);
   return `
   <section class="section" style="margin-top:26px">
     <h2>🏆 ترتيب <span class="accent">المتفوقين</span></h2>
@@ -2361,28 +2482,41 @@ async function loadStudentsPage(reset = false) {
 }
 
 function adminShell(body) {
-  const tab = (id, label) => `<button data-action="admin-tab" data-tab="${id}"
-    class="${adminTab === id ? "active" : ""}">${label}</button>`;
+  const tab = (id, icon, label, desc) => `<button data-action="admin-tab" data-tab="${id}"
+    class="admin-nav-card ${adminTab === id ? "active" : ""}" aria-pressed="${adminTab === id}">
+    <span class="admin-nav-ic">${icon}</span>
+    <span class="admin-nav-meta"><b>${label}</b><small>${desc}</small></span></button>`;
   // Moderators see only students / questions / payments (view + answer).
-  const modTabs = `${tab("students", "🎓 الطلاب")}${tab("questions", "💬 أسئلة الطلاب")}${tab("payments", "💳 طلبات الدفع")}`;
-  const allTabs = `${tab("stats", "📊 إحصائيات")}${tab("courses", "📚 الكورسات")}
-      ${tab("lectures", "🎬 رفع محاضرة")}${tab("files", "📁 رفع ملف")}
-      ${tab("quizzes", "⚡ كويز جديد")}${tab("codes", "🎟️ أكواد التفعيل")}
-      ${tab("packages", "📦 باقات المحاضرات")}${modTabs}${tab("notifications", "🔔 إشعار جديد")}
-      ${tab("content", "🗂️ إدارة المحتوى")}`;
+  const modTabs = `${tab("students", "🎓", "الطلاب", "عرض ومتابعة الطلاب")}
+    ${tab("questions", "💬", "أسئلة الطلاب", "الرد على الأسئلة")}
+    ${tab("payments", "💳", "طلبات الدفع", "مراجعة التحويلات")}`;
+  const allTabs = `${tab("stats", "📊", "إحصائيات", "نظرة عامة على المنصة")}
+      ${tab("courses", "📚", "الكورسات", "إنشاء وإدارة الكورسات")}
+      ${tab("lectures", "🎬", "رفع محاضرة", "فيديو أو يوتيوب أو درايف")}
+      ${tab("files", "📁", "رفع ملف", "ملفات ومذكرات")}
+      ${tab("quizzes", "⚡", "كويز جديد", "امتحانات وكويزات")}
+      ${tab("codes", "🎟️", "أكواد التفعيل", "توليد أكواد الاشتراك")}
+      ${tab("packages", "📦", "باقات المحاضرات", "باقات بسعر موحد")}${modTabs}
+      ${tab("notifications", "🔔", "إشعار جديد", "إعلانات للطلاب")}
+      ${tab("content", "🗂️", "إدارة المحتوى", "تعديل وحذف المحتوى")}`;
   return `
-  <section class="section" style="margin-top:26px">
-    <h2>${isAdmin ? "👑 لوحة" : "🛡️ لوحة"} <span class="accent">${isAdmin ? "الأدمن" : "الإشراف"}</span></h2>
-    <p class="sub">${isAdmin
-      ? "تحكم كامل: كورسات، رفع محاضرات وملفات داخل المنصة، كويزات، أكواد تفعيل، طلاب وإشعارات."
-      : "صلاحياتك كمشرّف: الرد على أسئلة الطلاب، وعرض الطلاب وطلبات الدفع (بدون تعديل أو موافقة)."}</p>
-    <p style="margin:6px 0 14px">${pushButton()}</p>
+  <section class="section admin-shell" style="margin-top:26px">
+    <div class="admin-head">
+      <span class="admin-head-ic">${isAdmin ? "👑" : "🛡️"}</span>
+      <div>
+        <h2>${isAdmin ? "لوحة" : "لوحة"} <span class="accent">${isAdmin ? "الأدمن" : "الإشراف"}</span></h2>
+        <p class="sub">${isAdmin
+          ? "تحكم كامل: كورسات، رفع محاضرات وملفات داخل المنصة، كويزات، أكواد تفعيل، طلاب وإشعارات."
+          : "صلاحياتك كمشرّف: الرد على أسئلة الطلاب، وعرض الطلاب وطلبات الدفع (بدون تعديل أو موافقة)."}</p>
+      </div>
+      <div class="admin-head-actions">${pushButton()}</div>
+    </div>
     ${isAdmin && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ${MEDIA_SETUP_MSG}
       إنشاء الكورسات والكويزات والأكواد شغال دلوقتي عادي.</div>` : ""}
-    <div class="tabs">
+    <nav class="admin-nav-grid" aria-label="أقسام لوحة التحكم">
       ${isAdmin ? allTabs : modTabs}
-    </div>
-    ${body}
+    </nav>
+    <div class="admin-body">${body}</div>
   </section>`;
 }
 
@@ -2400,14 +2534,42 @@ async function viewAdmin() {
   if (adminTab === "stats") {
     if (!platformCounts) await loadPlatformCounts();
     const c = platformCounts || {};
+    const statCards = [
+      ["🎓", c.students, "طالب مسجل"],
+      ["📚", c.courses ?? courses.length, "كورس"],
+      ["✅", c.activeEnrollments, "اشتراك مفعّل"],
+      ["🎬", c.completedLectures, "محاضرة مكتملة"],
+      ["📝", c.quizAttempts, "محاولة كويز"],
+      ["🎟️", c.codes, "كود تفعيل"],
+    ];
+    const chartMax = Math.max(1, ...statCards.map(([, v]) => Number(v) || 0));
+    const enrollPct = c.students && c.activeEnrollments != null
+      ? Math.min(100, Math.round((c.activeEnrollments / Math.max(1, c.students)) * 100)) : null;
     return adminShell(`
-      <div class="stats" style="justify-content:flex-start">
-        <div class="stat"><b>${c.students ?? "—"}</b><span>طالب مسجل</span></div>
-        <div class="stat"><b>${c.courses ?? courses.length}</b><span>كورس</span></div>
-        <div class="stat"><b>${c.activeEnrollments ?? "—"}</b><span>اشتراك مفعّل</span></div>
-        <div class="stat"><b>${c.completedLectures ?? "—"}</b><span>محاضرة مكتملة</span></div>
-        <div class="stat"><b>${c.quizAttempts ?? "—"}</b><span>محاولة كويز</span></div>
-        <div class="stat"><b>${c.codes ?? "—"}</b><span>كود تفعيل</span></div>
+      <div class="admin-stat-grid">
+        ${statCards.map(([icon, v, label]) => `
+          <div class="admin-stat-card">
+            <span class="admin-stat-ic">${icon}</span>
+            <b>${v ?? "—"}</b><span>${label}</span>
+          </div>`).join("")}
+      </div>
+      <div class="admin-chart-grid">
+        <div class="panel admin-chart">
+          <h3>📊 نشاط المنصة</h3>
+          ${statCards.map(([, v, label]) => `
+            <div class="admin-bar-row">
+              <span class="admin-bar-label">${label}</span>
+              <span class="admin-bar-track"><i style="width:${Math.round(((Number(v) || 0) / chartMax) * 100)}%"></i></span>
+              <b>${v ?? "—"}</b>
+            </div>`).join("")}
+        </div>
+        <div class="panel admin-chart admin-donut-panel">
+          <h3>🎓 نسبة الاشتراكات المفعّلة</h3>
+          <div class="admin-donut" style="--pct:${enrollPct ?? 0}">
+            <b>${enrollPct == null ? "—" : enrollPct + "%"}</b>
+          </div>
+          <p>${c.activeEnrollments ?? "—"} اشتراك مفعّل من ${c.students ?? "—"} طالب مسجل</p>
+        </div>
       </div>
       <div class="panel" style="margin-top:18px;line-height:2">
         <b style="color:var(--gold2)">ابدأ من هنا:</b>
@@ -2430,8 +2592,8 @@ async function viewAdmin() {
           <div class="grid2">
             <div class="field"><label>نوع الوصول</label>
               <select id="ac-access">
-                <option value="locked">🔒 بكود تفعيل (مدفوع)</option>
-                <option value="open">🌐 مفتوح لكل الطلاب</option>
+                <option value="locked">بكود تفعيل (مدفوع)</option>
+                <option value="open">مفتوح لكل الطلاب</option>
               </select></div>
             <div class="field"><label>الحالة</label>
               <select id="ac-published">
@@ -2488,9 +2650,9 @@ async function viewAdmin() {
             <textarea id="al-desc" rows="2"></textarea></div>
           <div class="field"><label>مصدر الفيديو</label>
             <select id="al-source">
-              <option value="upload">📤 رفع فيديو للمنصة (تخزين المنصة)</option>
-              <option value="youtube">▶️ رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
-              <option value="drive">📁 رابط جوجل درايف — يشتغل جوه المنصة من غير هوستنج</option>
+              <option value="upload">رفع فيديو للمنصة (تخزين المنصة)</option>
+              <option value="youtube">▶رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
+              <option value="drive">رابط جوجل درايف — يشتغل جوه المنصة من غير هوستنج</option>
             </select></div>
           <div class="field" id="al-youtube-wrap" style="display:none"><label>رابط فيديو يوتيوب (غير مدرج)</label>
             <input id="al-youtube" type="url" placeholder="مثال: https://youtu.be/xxxxxxxxxxx" style="direction:ltr;text-align:left"></div>
@@ -2648,7 +2810,7 @@ async function viewAdmin() {
     return adminShell(`
       <div class="toolbar">
         <div class="grow"><input id="students-search" class="searchbox"
-          placeholder="🔍 ابحث بالاسم أو الإيميل أو الرقم الجامعي..."
+          placeholder="ابحث بالاسم أو الإيميل أو الرقم الجامعي..."
           value="${esc(studentsPage.search)}"></div>
         <button class="btn btn-gold" data-action="students-search-btn">بحث</button>
         <button class="btn btn-ghost" data-action="students-reset">عرض الكل</button>
@@ -2745,11 +2907,11 @@ async function viewAdmin() {
         ${r.note ? `<br>ملاحظة: ${esc(r.note)}` : ""}<br>
         ${r.proofImage ? (r.proofDriveUrl
           ? `<a href="${esc(r.proofDriveUrl)}" target="_blank" rel="noopener">
-            <img src="${esc(r.proofImage)}" alt="سكرين شوت التحويل"
+            <img loading="lazy" decoding="async" src="${esc(r.proofImage)}" alt="سكرين شوت التحويل"
               style="max-width:100%;border-radius:10px;margin-top:10px;border:1px solid var(--line)"></a>
             <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — محفوظ على جوجل درايف، اضغط عليه لفتحه كاملاً</small><br>`
           : `<a href="${r.proofImage}" target="_blank" rel="noopener">
-            <img src="${r.proofImage}" alt="سكرين شوت التحويل"
+            <img loading="lazy" decoding="async" src="${r.proofImage}" alt="سكرين شوت التحويل"
               style="max-width:100%;border-radius:10px;margin-top:10px;border:1px solid var(--line)"></a>
             <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — اضغط عليها للتكبير (بيتنقل لدرايف تلقائياً)</small><br>`) : "⚠️ لا توجد صورة تحويل مرفقة<br>"}
         الحالة: ${r.status === "pending" ? "⏳ بانتظار مراجعتك" : r.status === "paid" ? "✅ تم التأكيد والتفعيل" : "❌ مرفوض"}</p>
@@ -2791,7 +2953,7 @@ async function viewAdmin() {
               <option value="">كل الطلاب</option>${courseOptions()}
             </select></div>
           <div class="field"><label>عنوان الإشعار</label>
-            <input id="an-title" required placeholder="مثال: محاضرة جديدة نزلت 🎬"></div>
+            <input id="an-title" required placeholder="مثال: محاضرة جديدة نزلت "></div>
           <div class="field"><label>نص الإشعار</label>
             <textarea id="an-body" rows="3" required></textarea></div>
           <label class="check" style="margin:4px 0 12px"><input type="checkbox" id="an-push" checked>
@@ -2901,8 +3063,8 @@ async function openCourseManage(courseId) {
       <div class="grid2">
         <div class="field"><label>نوع الوصول</label>
           <select id="mc-access">
-            <option value="locked" ${c.accessType !== "open" ? "selected" : ""}>🔒 بكود تفعيل (مدفوع)</option>
-            <option value="open" ${c.accessType === "open" ? "selected" : ""}>🌐 مفتوح لكل الطلاب</option>
+            <option value="locked" ${c.accessType !== "open" ? "selected" : ""}>بكود تفعيل (مدفوع)</option>
+            <option value="open" ${c.accessType === "open" ? "selected" : ""}>مفتوح لكل الطلاب</option>
           </select></div>
         <div class="field"><label>الحالة</label>
           <select id="mc-published">
@@ -2914,7 +3076,7 @@ async function openCourseManage(courseId) {
         <div class="field"><label>🖼️ تغيير صورة الغلاف (اختياري)</label>
           <input id="mc-cover" type="file" accept="image/*"></div>
       </div>
-      ${c.coverImage ? `<div style="margin-bottom:10px"><img src="${c.coverImage}" alt="الغلاف الحالي" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px;border:1px solid var(--line)"><div style="color:var(--muted);font-size:.82rem;margin-top:4px">الغلاف الحالي — اختار صورة جديدة فوق لتغييره.</div></div>` : ""}
+      ${c.coverImage ? `<div style="margin-bottom:10px"><img loading="lazy" decoding="async" src="${c.coverImage}" alt="الغلاف الحالي" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px;border:1px solid var(--line)"><div style="color:var(--muted);font-size:.82rem;margin-top:4px">الغلاف الحالي — اختار صورة جديدة فوق لتغييره.</div></div>` : ""}
       <button class="btn btn-gold" type="submit">💾 حفظ التعديلات</button>
     </form>
     <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
@@ -2954,6 +3116,7 @@ async function openCourseManage(courseId) {
 
 /* Animated hero counters: count up from 0 to the target number. */
 function animateCounters() {
+  if (window.innerWidth < 760 || uxReducedMotion()) return;
   document.querySelectorAll(".count[data-count]").forEach((el) => {
     if (el.textContent.trim() === "—") return; // guests: keep the dash
     const target = parseInt(el.dataset.count, 10) || 0;
@@ -3401,10 +3564,11 @@ async function render() {
     if (search) search.addEventListener("input", (e) => {
       catalogFilter.q = e.target.value;
       const pos = e.target.selectionStart;
-      render().then(() => {
+      clearTimeout(window.__catalogSearchTimer);
+      window.__catalogSearchTimer = setTimeout(() => render().then(() => {
         const s = $("catalog-search");
         if (s) { s.focus(); s.setSelectionRange(pos, pos); }
-      });
+      }), 220);
     });
     const sSearch = $("students-search");
     if (sSearch) sSearch.addEventListener("keydown", (e) => {
