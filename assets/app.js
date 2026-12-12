@@ -1,0 +1,3523 @@
+/**
+ * PH Academy — brand-new platform UI (2026-12-10 rebuild).
+ * Dark luxury identity derived from the PH logo: near-black, gold,
+ * emerald/teal glow, silver accents. Arabic RTL, mobile-first PWA.
+ *
+ * FREE Spark mode: Firebase Auth + Firestore + Hosting only.
+ * No Blaze, no Cloud Storage, no Cloud Functions, no payment.
+ * Videos/files are DIRECT uploads from the admin panel to an invisible
+ * free object bucket (Tigris) behind a free Cloudflare Worker that
+ * verifies Firebase tokens + enrolment and mints presigned URLs.
+ * Students only ever see the in-platform player/viewer.
+ *
+ * Admin authority = verified admin email in the Auth ID token,
+ * enforced in firestore.rules (role field here is display-only).
+ */
+import { firebaseConfig, isFirebaseConfigured } from "../firebase-config.js";
+
+const SDK = "https://www.gstatic.com/firebasejs/10.12.5";
+const ADMIN_EMAIL = "faragibrahim21@gmail.com";
+const MEDIA_WORKER_URL = (firebaseConfig.mediaWorkerUrl || "").replace(/\/$/, "");
+const PAGE = { courses: 100, contentPerCourse: 200, notifications: 50,
+  adminStudents: 100, ownProgress: 1000, ownAttempts: 200 };
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let toastTimer = null;
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = "none"; }, 4200);
+}
+const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : (v || 0));
+const fmtDate = (v) => tsMs(v) ? new Date(tsMs(v)).toLocaleDateString("ar-EG") : "—";
+const extractYoutubeId = (u) => {
+  const s = String(u || "").trim();
+  const m = s.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  if (m) return m[1];
+  return /^[A-Za-z0-9_-]{11}$/.test(s) ? s : "";
+};
+const extractDriveId = (u) => {
+  const s = String(u || "");
+  const m = s.match(/\/d\/([A-Za-z0-9_-]+)/) || s.match(/[?&]id=([A-Za-z0-9_-]+)/);
+  return m ? m[1] : "";
+};
+// Downscale an image chosen in a file input (max dimension, JPEG) so it
+// fits safely inside a Firestore document as a data URL.
+const readImageDataUrl = (inputId, maxDim = 900, quality = 0.8) => new Promise((resolve) => {
+  const f = document.getElementById(inputId)?.files?.[0];
+  if (!f) return resolve("");
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    resolve(canvas.toDataURL("image/jpeg", quality));
+  };
+  img.onerror = () => resolve("");
+  img.src = URL.createObjectURL(f);
+});
+const fmtSize = (n) => !n ? "" : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+const fmtClock = (s) => { s = Math.max(0, Math.floor(s || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+/* ---------------- state ---------------- */
+let fb = null;               // { app, auth, db, api }
+let user = null;             // Firebase Auth user
+let profile = null;          // users/{uid} doc
+let isAdmin = false;
+let isOwner = false; // the platform owner (faragibrahim21@gmail.com): supreme, untouchable
+let isModerator = false; // role "moderator": answers questions, views students/payments
+let adminVerifySent = false;
+let courses = [];            // published (+ all for admin)
+let enrollments = new Map(); // courseId -> enrollment
+let chapterEnrollments = new Set(); // "courseId::chapter"
+let lectureEnrollments = new Set(); // lectureId
+let paymentSettings = { instapay: "", vodafone: "" };
+let progress = new Map();    // lectureId -> progress doc
+let attempts = [];           // own quiz attempts
+let notifications = [];
+let contentCache = new Map();// courseId -> {lectures, files, quizzes}
+let route = { name: "home", param: "" };
+let courseTab = "lectures";
+let adminTab = "stats";
+let catalogFilter = { q: "", mode: "all" };
+let studentsPage = { rows: [], cursor: null, exhausted: false, search: "" };
+let platformCounts = null;
+let quizRun = null;          // {quiz, answers, timerId, endsAt}
+let currentLecture = null;   // lecture in open player
+let leaderboardRows = [];    // {uid, displayName, points, completed, bestAvg}
+let myPoints = 0;
+let homePackages = [];       // packages shown on the homepage as courses
+
+/* ---------------- crypto helpers ---------------- */
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const normalizeCode = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const codeHashOf = (c) => sha256Hex(normalizeCode(c));
+function randomActivationCode() {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  const chars = [...bytes].map((b) => alphabet[b % alphabet.length]);
+  return "PH-" + [0, 5, 10, 15].map((i) => chars.slice(i, i + 5).join("")).join("-");
+}
+
+/* ---------------- firebase init ---------------- */
+async function initFirebase() {
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import(`${SDK}/firebase-app.js`),
+    import(`${SDK}/firebase-auth.js`),
+    import(`${SDK}/firebase-firestore.js`),
+  ]);
+  const app = appMod.initializeApp(firebaseConfig);
+  if (firebaseConfig.appCheckSiteKey) {
+    try {
+      const ac = await import(`${SDK}/firebase-app-check.js`);
+      ac.initializeAppCheck(app, {
+        provider: new ac.ReCaptchaEnterpriseProvider(firebaseConfig.appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch (e) { console.warn("[PH] App Check init failed", e); }
+  }
+  let db;
+  try {
+    db = fsMod.initializeFirestore(app, {
+      localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }),
+    });
+  } catch { db = fsMod.getFirestore(app); }
+  fb = { app, auth: authMod.getAuth(app), db, api: { auth: authMod, fs: fsMod } };
+
+  authMod.onAuthStateChanged(fb.auth, async (u) => {
+    user = u;
+    if (!u) {
+      profile = null; isAdmin = false; isOwner = false; isModerator = false;
+      enrollments = new Map(); progress = new Map(); attempts = [];
+      notifications = []; contentCache = new Map();
+      await loadCatalog().catch(() => { courses = []; });
+      render();
+      return;
+    }
+    try {
+      const token = await u.getIdTokenResult();
+      isAdmin = token.claims.admin === true ||
+        (u.email === ADMIN_EMAIL && u.emailVerified === true);
+      if (u.email === ADMIN_EMAIL && !u.emailVerified) {
+        toast("⚠️ حساب الأدمن يحتاج تأكيد الإيميل — أرسلنا رابط تأكيد، افتحه ثم سجّل خروج ودخول");
+        if (!adminVerifySent) {
+          adminVerifySent = true;
+          authMod.sendEmailVerification(u).catch(() => {});
+        }
+      }
+      await ensureProfile(u);
+      // Roles: the users doc role field (only an admin can set it — see
+      // Firestore rules). Co-admins get full admin powers; moderators get
+      // questions + students/payments view only.
+      isOwner = u.email === ADMIN_EMAIL && u.emailVerified === true;
+      if (profile?.role === "admin") isAdmin = true;
+      isModerator = !isAdmin && profile?.role === "moderator";
+      // A disabled (deleted) account cannot use the platform, except the
+      // owner email which can never be disabled this way.
+      if (profile?.disabled && !(u.email === ADMIN_EMAIL && u.emailVerified)) {
+        toast("⛔ تم تعطيل حسابك من قبل الأدمن — تواصل مع إدارة المنصة");
+        await authMod.signOut(fb.auth);
+        return;
+      }
+      await refreshPushState().catch(() => {});
+      await refreshAll();
+    } catch (e) { console.error(e); toast("⚠️ تعذر تحميل بياناتك — راجع الاتصال"); }
+    render();
+  });
+}
+
+async function ensureProfile(u) {
+  const { doc, getDoc, setDoc, serverTimestamp } = fb.api.fs;
+  const ref = doc(fb.db, "users", u.uid);
+  const snap = await getDoc(ref);
+  const adminProfile = u.email === ADMIN_EMAIL && u.emailVerified === true;
+  if (!snap.exists()) {
+    profile = { id: u.uid, name: u.displayName || "", email: u.email, acuId: "", phone: "",
+      role: adminProfile ? "admin" : "student" };
+    await setDoc(ref, {
+      name: profile.name, email: u.email, acuId: "", phone: "",
+      emailLower: (u.email || "").toLowerCase(),
+      nameLower: profile.name.toLowerCase(), acuIdLower: "",
+      role: profile.role, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+  } else {
+    profile = { id: snap.id, ...snap.data() };
+    if (adminProfile && profile.role !== "admin") {
+      profile.role = "admin";
+      await setDoc(ref, { role: "admin", updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+    }
+  }
+}
+
+/* ---------------- bounded queries (scale guardrails) ---------------- */
+async function queryDocs(name, constraints = []) {
+  const { collection, getDocs, query } = fb.api.fs;
+  const snap = await getDocs(query(collection(fb.db, name), ...constraints));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data(), _snap: d }));
+}
+async function rowsForUids(name, uids) {
+  const { where, limit } = fb.api.fs;
+  const out = [];
+  for (let i = 0; i < uids.length; i += 30) {
+    out.push(...await queryDocs(name,
+      [where("uid", "in", uids.slice(i, i + 30)), limit(1000)]).catch(() => []));
+  }
+  return out;
+}
+
+async function loadCatalog() {
+  if (!fb) return;
+  const { where, orderBy, limit } = fb.api.fs;
+  if (user && isAdmin) {
+    courses = await queryDocs("courses", [orderBy("createdAt", "asc"), limit(PAGE.courses)])
+      .catch(() => queryDocs("courses", [limit(PAGE.courses)]));
+  } else if (user) {
+    courses = await queryDocs("courses",
+      [where("published", "==", true), orderBy("createdAt", "asc"), limit(PAGE.courses)])
+      .catch(() => queryDocs("courses", [where("published", "==", true), limit(PAGE.courses)]));
+  } else {
+    courses = []; // rules: catalogue requires sign-in
+  }
+}
+
+async function refreshAll() {
+  if (!fb || !user) return;
+  const { where, orderBy, limit } = fb.api.fs;
+  await loadCatalog();
+  const [enr, prog, att] = await Promise.all([
+    queryDocs("enrollments", [where("uid", "==", user.uid), limit(PAGE.courses)]),
+    queryDocs("progress", [where("uid", "==", user.uid),
+      orderBy("updatedAt", "desc"), limit(PAGE.ownProgress)]).catch(() => []),
+    queryDocs("quizAttempts", [where("uid", "==", user.uid),
+      orderBy("createdAt", "desc"), limit(PAGE.ownAttempts)]).catch(() => []),
+  ]);
+  enrollments = new Map(enr.filter((e) => e.status === "active" && !e.lectureId && !e.chapter).map((e) => [e.courseId, e]));
+  chapterEnrollments = new Set(enr.filter((e) => e.status === "active" && e.chapter)
+    .map((e) => `${e.courseId}::${e.chapter}`));
+  lectureEnrollments = new Set(enr.filter((e) => e.status === "active" && e.lectureId)
+    .map((e) => e.lectureId));
+  progress = new Map(prog.map((p) => [p.lectureId, p]));
+  attempts = att;
+  contentCache = new Map();
+  await loadNotifications().catch(() => { notifications = []; });
+  homePackages = await queryDocs("packages", []).catch(() => []);
+  await syncLeaderboard().catch(() => {});
+}
+
+async function loadNotifications() {
+  const { where, orderBy, limit } = fb.api.fs;
+  const scopes = [null, ...enrollments.keys()];
+  if (isAdmin) scopes.push(...courses.map((c) => c.id));
+  const uniq = [...new Set(scopes)];
+  const chunks = await Promise.all(uniq.map((courseId) =>
+    queryDocs("notifications", [where("courseId", "==", courseId),
+      orderBy("createdAt", "desc"), limit(PAGE.notifications)]).catch(() => [])));
+  const seen = new Map();
+  for (const n of chunks.flat()) seen.set(n.id, n);
+  notifications = [...seen.values()]
+    .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt))
+    .slice(0, PAGE.notifications);
+}
+
+async function loadCourseContent(courseId) {
+  if (contentCache.has(courseId)) return contentCache.get(courseId);
+  const { where, orderBy, limit } = fb.api.fs;
+  const part = (name) => queryDocs(name, [where("courseId", "==", courseId),
+    where("published", "==", true), orderBy("createdAt", "asc"),
+    limit(PAGE.contentPerCourse)]).catch(() =>
+    queryDocs(name, [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)])
+      .then((rows) => rows.filter((r) => r.published === true || isAdmin)));
+  const [lectures, files, quizzes] = await Promise.all(
+    [part("lectures"), part("files"), part("quizzes")]);
+  const content = { lectures, files, quizzes };
+  contentCache.set(courseId, content);
+  return content;
+}
+
+const courseById = (id) => courses.find((c) => c.id === id);
+const hasAccess = (course) => !!course &&
+  (isAdmin || enrollments.has(course.id) || course.accessType === "open");
+// Per-lecture access: whole course, its chapter, or this lecture alone.
+const hasLectureAccess = (lecture, course) => !!lecture && !!course &&
+  (hasAccess(course)
+    || (lecture.chapter && chapterEnrollments.has(`${course.id}::${lecture.chapter}`))
+    || lectureEnrollments.has(lecture.id));
+const chapterKey = (courseId, chapter) =>
+  `${courseId}_chapter_${String(chapter || "").trim().replace(/\//g, "-")}`;
+const lectureKey = (lectureId) => `lecture_${lectureId}`;
+
+async function loadPaymentSettings() {
+  if (!fb) return paymentSettings;
+  const { doc, getDoc } = fb.api.fs;
+  try {
+    const snap = await getDoc(doc(fb.db, "settings", "payment"));
+    if (snap.exists()) paymentSettings = { ...paymentSettings, ...snap.data() };
+  } catch (e) { /* settings not set yet */ }
+  return paymentSettings;
+}
+
+/* Payment subscription (InstaPay / Vodafone Cash): the student picks a
+ * method, transfers to the admin's number, and submits the transfer
+ * reference. The request stays "pending" in the platform until the admin
+ * personally confirms the money arrived and approves it — nothing is
+ * activated automatically. */
+async function openPaySubscribe(kind, targetId, courseId) {
+  const course = courseById(courseId);
+  if (!course) return;
+  const settings = await loadPaymentSettings();
+  let title = course.title, amount = course.price || 0, label = "الكورس كاملاً";
+  let lecture = null, chapter = "";
+  if (kind === "package") {
+    const { doc, getDoc } = fb.api.fs;
+    const snap = await getDoc(doc(fb.db, "packages", targetId));
+    if (!snap.exists()) { toast("⚠️ الباقة غير موجودة"); return; }
+    const pkg = snap.data();
+    title = pkg.title; amount = pkg.price || 0;
+    label = `باقة من ${(pkg.lectureIds || []).length} محاضرة في كورس "${course.title}"`;
+  } else if (kind === "lecture") {
+    const content = await loadCourseContent(courseId);
+    lecture = content.lectures.find((l) => l.id === targetId);
+    if (!lecture) return;
+    title = lecture.title; amount = lecture.price || 0; label = "هذه المحاضرة فقط";
+  } else if (kind === "chapter") {
+    chapter = targetId;
+    const content = await loadCourseContent(courseId);
+    const inChapter = content.lectures.filter((l) => l.chapter === chapter);
+    amount = inChapter[0]?.chapterPrice || 0;
+    title = `الفصل: ${chapter}`; label = `كل محاضرات فصل "${chapter}"`;
+  }
+  const methodNumber = (m) => m === "instapay" ? (settings.instapay || "") : (settings.vodafone || "");
+  openModal(`
+    <h2>💳 اشترك — ${esc(title)}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+      ${esc(label)} • السعر: <b style="color:var(--gold2)">${amount ? `${amount} جنيه` : "مجاني"}</b><br>
+      حوّل المبلغ من InstaPay أو فودافون كاش، ثم سجّل بيانات التحويل هنا.
+      طلبك يظهر للأدمن كـ"بانتظار المراجعة"، وهو يفعّله بنفسه بعد التأكد من وصول الفلوس.</p>
+    <form id="pay-form">
+      <div class="field"><label>طريقة الدفع</label>
+        <select id="pay-method">
+          <option value="instapay">📱 InstaPay</option>
+          <option value="vodafone_cash">📞 فودافون كاش</option>
+        </select></div>
+      <div class="notice" id="pay-number-box" style="margin-bottom:14px"></div>
+      <div class="field"><label>رقم التحويل / المرجع (من التطبيق بعد التحويل)</label>
+        <input id="pay-ref" required placeholder="مثال: رقم العملية أو مرجع التحويل"></div>
+      <div class="field"><label>رقم موبايلك اللي حوّلت منه</label>
+        <input id="pay-sender" required placeholder="01xxxxxxxxx"></div>
+      <div class="field"><label>ملاحظة (اختياري)</label>
+        <input id="pay-note" placeholder="أي تفاصيل إضافية"></div>
+      <div class="field"><label>📸 سكرين شوت من التحويل (صورة من تطبيق البنك/فودافون كاش — تُصغَّر تلقائياً)</label>
+        <input id="pay-proof" type="file" accept="image/*"></div>
+      <button class="btn btn-gold" style="width:100%" type="submit">📩 إرسال طلب الدفع للمراجعة</button>
+    </form>`);
+  const renderNumber = () => {
+    const m = $("pay-method").value;
+    const num = methodNumber(m);
+    $("pay-number-box").innerHTML = num
+      ? `حوّل <b style="color:var(--gold2)">${amount} جنيه</b> على
+         <b style="direction:ltr;display:inline-block">${esc(num)}</b>
+         (${m === "instapay" ? "InstaPay" : "فودافون كاش"}) ثم سجّل مرجع التحويل بالأسفل.`
+      : `⚠️ الأدمن لم يضف رقم ${m === "instapay" ? "InstaPay" : "فودافون كاش"} بعد — تواصل معه أولاً.`;
+  };
+  $("pay-method").addEventListener("change", renderNumber);
+  renderNumber();
+  // Downscale the transfer screenshot in the browser (max 900px, JPEG)
+  // so it fits in the payment request and the admin can see it.
+  const readProofImage = () => new Promise((resolve) => {
+    const f = $("pay-proof")?.files?.[0];
+    if (!f) return resolve("");
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 900 / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.75));
+    };
+    img.onerror = () => resolve("");
+    img.src = URL.createObjectURL(f);
+  });
+  $("pay-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const proofImage = await readProofImage();
+      if (proofImage && proofImage.length > 700000) {
+        toast("⚠️ صورة التحويل كبيرة جداً — جرّب صورة أصغر أو أوضح"); return;
+      }
+      const { collection, addDoc, serverTimestamp } = fb.api.fs;
+      await addDoc(collection(fb.db, "paymentRequests"), {
+        uid: user.uid, studentName: profile?.name || "", studentEmail: user.email || "",
+        kind, targetId, courseId, chapter: chapter || "",
+        title, amount, method: $("pay-method").value,
+        reference: $("pay-ref").value.trim(),
+        senderPhone: $("pay-sender").value.trim(),
+        note: $("pay-note").value.trim(),
+        proofImage,
+        status: "pending", createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      closeModal();
+      toast("📩 تم إرسال طلب الدفع — الأدمن هيراجعه ويفعّل اشتراكك بعد التأكد من التحويل");
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر إرسال الطلب"}`); }
+  });
+}
+/* Admin preview: the admin must be able to open/play ANYTHING he uploaded
+ * without an activation code. Client hasAccess() already allows admin, but
+ * Firestore rules + the media service + progress/quiz writes all require a
+ * real active enrollment, so give the admin one automatically (idempotent).
+ * This is what was missing in the "test" course: the admin was treated as
+ * a non-enrolled visitor by the backend even though the UI showed him in. */
+async function ensureAdminEnrollment(courseId) {
+  if (!fb || !user || !isAdmin || !courseId) return;
+  if (enrollments.has(courseId)) return;
+  const { doc, getDoc, setDoc, serverTimestamp } = fb.api.fs;
+  const ref = doc(fb.db, "enrollments", `${user.uid}_${courseId}`);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists() || snap.data().status !== "active") {
+      await setDoc(ref, {
+        uid: user.uid, courseId, status: "active", source: "admin_preview",
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+    enrollments.set(courseId, { uid: user.uid, courseId, status: "active", source: "admin_preview" });
+  } catch (e) { console.warn("[PH] admin enrollment failed", e); }
+}
+/* ---------------- points & leaderboard ---------------- */
+/* Points: 10 per completed lecture + best quiz percent per quiz.
+ * Stored in leaderboard/{uid} so every student can read the ranking
+ * without reading other students' private progress/attempt docs.
+ * Display name is the first name only, for privacy. */
+function calcPoints() {
+  const completed = [...progress.values()].filter((p) => p.completed).length;
+  const best = new Map();
+  for (const a of attempts) {
+    best.set(a.quizId, Math.max(best.get(a.quizId) || 0, a.percent || 0));
+  }
+  const quizPoints = [...best.values()].reduce((s, v) => s + v, 0);
+  return { points: completed * 10 + quizPoints, completed, quizPoints };
+}
+async function syncLeaderboard() {
+  if (!fb || !user) return;
+  // The admin is NOT a student: he never appears in the leaderboard,
+  // and previewing a lecture/quiz never earns him points. Remove any
+  // leaderboard doc created for him before this rule existed.
+  if (isAdmin) {
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, "leaderboard", user.uid)).catch(() => {});
+    return;
+  }
+  const { points, completed } = calcPoints();
+  if (points === myPoints && leaderboardRows.length) return;
+  myPoints = points;
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  const firstName = String(profile?.name || user.email || "طالب").trim().split(/\s+/)[0];
+  await setDoc(doc(fb.db, "leaderboard", user.uid), {
+    uid: user.uid, displayName: firstName, points, completed,
+    updatedAt: serverTimestamp(),
+  }, { merge: true }).catch(() => {});
+}
+async function loadLeaderboard() {
+  if (!fb) return;
+  const { orderBy, limit } = fb.api.fs;
+  leaderboardRows = await queryDocs("leaderboard",
+    [orderBy("points", "desc"), limit(50)]).catch(() => []);
+  // Never show the admin in the ranking, even if an old doc remains.
+  if (isAdmin) leaderboardRows = leaderboardRows.filter((r) => r.uid !== user.uid);
+}
+
+/* ---------------- lecture Q&A (anonymous) ---------------- */
+/* Privacy (Farag's rule): a student's name is NEVER shown. Questions show
+ * as "St." only, and a question is visible to other students ONLY after
+ * the admin answers it. The asker sees his own pending question as
+ * "بانتظار رد الأدمن", and the admin sees everything. */
+const ANON_LABEL = "St.";
+async function loadLectureQuestions(lectureId) {
+  const { where, orderBy, limit } = fb.api.fs;
+  return queryDocs("lectureQuestions", [where("lectureId", "==", lectureId),
+    orderBy("createdAt", "asc"), limit(100)]).catch(() => []);
+}
+function openLectureQuestions(lecture) {
+  loadLectureQuestions(lecture.id).then(async (rows) => {
+    const visible = rows.filter((q) =>
+      q.status === "answered" || q.uid === user.uid || isAdmin);
+    openModal(`
+      <h2>💬 أسئلة ومناقشة — ${esc(lecture.title)}</h2>
+      <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+        اسأل عن أي نقطة في المحاضرة. اسمك <b>لا يظهر أبداً</b> — سؤالك يظهر باسم
+        <b style="color:var(--gold2)">${ANON_LABEL}</b>، ولا يظهر لباقي الطلاب
+        إلا بعد أن يرد عليه الأدمن.</p>
+      ${visible.length ? `<div class="list">${visible.map((q) => `
+        <div class="qblock">
+          <h4>👤 ${ANON_LABEL} <span style="color:var(--muted);font-weight:400">• ${fmtDate(q.createdAt)}</span></h4>
+          <p style="line-height:1.9">${esc(q.question)}</p>
+          ${q.status === "answered" && q.answer
+            ? `<p style="color:var(--teal);line-height:1.9;margin-top:10px">👑 <b>رد الأدمن:</b> ${esc(q.answer)}</p>`
+            : `<p style="color:var(--gold2);margin-top:10px">⏳ بانتظار رد الأدمن</p>`}
+        </div>`).join("")}</div>`
+        : `<div class="empty"><span class="big">💬</span>لا توجد أسئلة بعد — كن أول من يسأل.</div>`}
+      <form id="ask-form" style="margin-top:18px">
+        <div class="field"><label>سؤالك (سيظهر باسم ${ANON_LABEL} فقط)</label>
+          <textarea id="ask-text" rows="3" required placeholder="اكتب سؤالك عن المحاضرة..."></textarea></div>
+        <button class="btn btn-gold" style="width:100%" type="submit">📩 إرسال السؤال بسرية</button>
+      </form>`);
+    $("ask-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = $("ask-text").value.trim();
+      if (!text) return;
+      try {
+        const { collection, addDoc, serverTimestamp } = fb.api.fs;
+        await addDoc(collection(fb.db, "lectureQuestions"), {
+          lectureId: lecture.id, courseId: lecture.courseId, uid: user.uid,
+          question: text, answer: "", status: "pending",
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        closeModal();
+        toast("📩 تم إرسال سؤالك بسرية — سيظهر بعد رد الأدمن");
+      } catch (err) { toast(`⚠️ ${err.message || "تعذر إرسال السؤال"}`); }
+    });
+  });
+}
+
+/* ---------------- admin: student exams, manual re-grade, follow-up --- */
+// Effective correctness of one answer: an admin override wins over the
+// auto-graded result (used when the admin fixes a question for a student).
+function effectiveCorrect(attempt, correct, i) {
+  const ov = attempt.overrides || {};
+  return ov[String(i)] !== undefined ? !!ov[String(i)] : !!correct[i];
+}
+
+// Recompute a student's leaderboard points from scratch (10 per completed
+// lecture + best percent per quiz) — used after a manual re-grade.
+async function recomputeLeaderboardFor(uid) {
+  const { doc, getDoc, setDoc, serverTimestamp } = fb.api.fs;
+  const [prog, att] = await Promise.all([
+    rowsForUids("progress", [uid]), rowsForUids("quizAttempts", [uid]),
+  ]);
+  const completed = prog.filter((p) => p.completed).length;
+  const best = new Map();
+  for (const a of att) best.set(a.quizId, Math.max(best.get(a.quizId) || 0, a.percent || 0));
+  const points = completed * 10 + [...best.values()].reduce((s, v) => s + v, 0);
+  let displayName = "طالب";
+  try {
+    const uSnap = await getDoc(doc(fb.db, "users", uid));
+    if (uSnap.exists()) displayName = String(uSnap.data().name || uSnap.data().email || "طالب").trim().split(/\s+/)[0];
+  } catch {}
+  await setDoc(doc(fb.db, "leaderboard", uid), {
+    uid, displayName, points, completed, updatedAt: serverTimestamp(),
+  }, { merge: true }).catch(() => {});
+}
+
+function openStudentExams(uid, name) {
+  const s = studentsPage.rows.find((r) => r.id === uid);
+  const att = [...(s?.attempts || [])].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  openModal(`
+    <h2>📝 امتحانات ${esc(name || "")}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">كل محاولاته بدرجاتها. اضغط "عرض الإجابات" لتشوف إجابة كل سؤال وتعدّل التصحيح بنفسك.</p>
+    ${att.length ? `<div class="list">${att.map((a) => `<div class="row"><div class="ic">⚡</div>
+      <div class="meta"><b>${esc(a.quizTitle || "كويز")}</b>
+        <span>${fmtDate(a.createdAt)} • ${a.score}/${a.total} (${a.percent}%)${a.manualGrade ? " • ✏️ تصحيح يدوي" : ""}${a.autoSubmitted ? " • ⏱️ تسليم تلقائي" : ""}</span></div>
+      <button class="btn btn-gold btn-sm" data-action="review-attempt" data-id="${a.id}">عرض الإجابات</button></div>`).join("")}</div>`
+    : `<div class="empty">لم يحل أي امتحان بعد.</div>`}
+    <button class="btn btn-ghost" data-action="close-modal" style="width:100%;margin-top:14px">إغلاق</button>`, true);
+}
+
+async function openAttemptReview(attemptId) {
+  if (!isAdmin) { toast("⛔ مراجعة الإجابات للأدمن فقط"); return; }
+  const { doc, getDoc } = fb.api.fs;
+  const snap = await getDoc(doc(fb.db, "quizAttempts", attemptId));
+  if (!snap.exists()) { toast("⚠️ المحاولة غير موجودة"); return; }
+  const a = { id: snap.id, ...snap.data() };
+  let questions = a.qSnapshot || null;
+  let quiz = null;
+  if (!questions) {
+    const qSnap = await getDoc(doc(fb.db, "quizzes", a.quizId)).catch(() => null);
+    if (qSnap?.exists()) {
+      quiz = { id: qSnap.id, ...qSnap.data() };
+      questions = (quiz.questions || []).map((q, i) => ({ q: q.q, options: q.options || [], correct: (quiz.correctAnswers || [])[i] ?? -1 }));
+    }
+  }
+  if (!questions) { toast("⚠️ لا توجد أسئلة محفوظة لهذه المحاولة"); return; }
+  let correct = a.correct || null;
+  if (!correct && quiz) {
+    correct = [];
+    for (let i = 0; i < (a.answers || []).length; i++) {
+      const hash = await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${a.answers[i]}`);
+      correct.push(hash === (quiz.answerHashes || [])[i]);
+    }
+  }
+  if (!correct) correct = questions.map(() => false);
+  const answers = a.answers || [];
+  openModal(`
+    <h2>📝 ${esc(a.quizTitle || "كويز")}</h2>
+    <p style="color:var(--muted);margin:8px 0 4px;line-height:1.9">${fmtDate(a.createdAt)} • النتيجة: <b style="color:var(--gold2)">${a.score}/${a.total} (${a.percent}%)</b>${a.manualGrade ? " • ✏️ فيها تصحيح يدوي" : ""}</p>
+    <p style="color:var(--muted);margin:0 0 18px;line-height:1.9">دوس على زرار "محسوب صح/غلط" تحت أي سؤال لتعديل تصحيحه بنفسك — الدرجة والترتيب بيتحدثوا فوراً.</p>
+    ${questions.map((q, i) => {
+      const eff = effectiveCorrect(a, correct, i);
+      const sel = answers[i];
+      return `<div class="qblock">
+        <h4>${i + 1}. ${esc(q.q)}</h4>
+        ${(q.options || []).map((opt, j) => {
+          let cls = "";
+          if (sel === j) cls = eff ? "right" : "wrong";
+          else if (j === q.correct) cls = "right";
+          return `<div class="opt ${cls}"><span>${"أبجد"[j] || j + 1}.</span><span>${esc(opt)}</span>
+            ${sel === j ? `<span>${eff ? "✅ إجابته — صح" : "❌ إجابته — غلط"}</span>` : j === q.correct ? `<span>✅ الإجابة الصحيحة</span>` : ""}</div>`;
+        }).join("")}
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span style="color:var(--muted)">تصحيحك لهذا السؤال:</span>
+          <button class="btn ${eff ? "btn-emerald" : "btn-ghost"} btn-sm" data-action="toggle-answer" data-id="${a.id}" data-q="${i}" data-cur="${eff ? 1 : 0}">${eff ? "✅ محسوب صح" : "❌ محسوب غلط"}</button>
+          <span style="color:var(--muted);font-size:.85rem">دوس عليه لعكس التصحيح</span>
+        </div>
+      </div>`;
+    }).join("")}
+    <button class="btn btn-gold" data-action="close-modal" style="width:100%">إغلاق</button>`, true);
+}
+
+async function toggleAttemptAnswer(attemptId, qIndex, cur) {
+  const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
+  const snap = await getDoc(doc(fb.db, "quizAttempts", attemptId));
+  if (!snap.exists()) return;
+  const a = { id: snap.id, ...snap.data() };
+  let correct = a.correct || null;
+  if (!correct) {
+    const qSnap = await getDoc(doc(fb.db, "quizzes", a.quizId)).catch(() => null);
+    if (!qSnap?.exists()) { toast("⚠️ تعذر إعادة التصحيح — الكويز غير موجود"); return; }
+    const quiz = { id: qSnap.id, ...qSnap.data() };
+    correct = [];
+    for (let i = 0; i < (a.answers || []).length; i++) {
+      const hash = await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${a.answers[i]}`);
+      correct.push(hash === (quiz.answerHashes || [])[i]);
+    }
+  }
+  const overrides = { ...(a.overrides || {}) };
+  overrides[String(qIndex)] = !cur;
+  let score = 0;
+  for (let i = 0; i < (a.answers || []).length; i++) {
+    if (overrides[String(i)] !== undefined ? overrides[String(i)] : correct[i]) score++;
+  }
+  const total = a.answers.length;
+  const percent = total ? Math.round((score / total) * 100) : 0;
+  await updateDoc(doc(fb.db, "quizAttempts", attemptId), {
+    overrides, score, percent, manualGrade: true, updatedAt: serverTimestamp(),
+  });
+  await recomputeLeaderboardFor(a.uid);
+  toast(`✏️ تم تعديل التصحيح — النتيجة الجديدة ${score}/${total} (${percent}%)`);
+  await openAttemptReview(attemptId);
+}
+
+async function openStudentProgress(uid, name) {
+  const s = studentsPage.rows.find((r) => r.id === uid);
+  const [prog, views] = await Promise.all([
+    rowsForUids("progress", [uid]), rowsForUids("fileViews", [uid]),
+  ]);
+  const enrolledIds = (s?.enrolled || []).map((e) => e.courseId);
+  const blocks = [];
+  for (const cid of enrolledIds) {
+    const c = courseById(cid);
+    const content = await loadCourseContent(cid).catch(() => ({ lectures: [], files: [], quizzes: [] }));
+    const pMap = new Map(prog.filter((p) => p.courseId === cid).map((p) => [p.lectureId, p]));
+    blocks.push(`<h3 style="margin:18px 0 10px">📚 ${esc(c?.title || cid)}</h3>
+      <div class="list">${(content.lectures || []).map((l) => {
+        const p = pMap.get(l.id);
+        return `<div class="row"><div class="ic">${p?.completed ? "✅" : p ? "▶️" : "⏳"}</div>
+          <div class="meta"><b>${esc(l.title)}</b>
+            <span>${p?.completed ? "مكتملة ✅" : p ? `شاف ${p.percent || 0}% — وقف عند ${fmtClock(p.positionSeconds || 0)}` : "لم يبدأها بعد"}</span></div></div>`;
+      }).join("") || `<div class="empty">لا توجد محاضرات.</div>`}</div>`);
+  }
+  openModal(`
+    <h2>📊 متابعة ${esc(name || "")}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+      📚 كورسات مفعّلة: <b style="color:var(--gold2)">${enrolledIds.length}</b> •
+      🎬 محاضرات مكتملة: <b style="color:var(--gold2)">${prog.filter((p) => p.completed).length}</b> •
+      ⚡ محاولات كويز: <b style="color:var(--gold2)">${(s?.attempts || []).length}</b> •
+      📁 ملفات فتحها: <b style="color:var(--gold2)">${views.length}</b></p>
+    ${blocks.join("") || `<div class="empty">لا توجد كورسات مفعّلة بعد.</div>`}
+    <h3 style="margin:18px 0 10px">📁 الملفات اللي فتحها</h3>
+    <div class="list">${views.sort((a, b) => (b.openedAt?.seconds || 0) - (a.openedAt?.seconds || 0)).slice(0, 20).map((v) =>
+      `<div class="row"><div class="ic">📁</div><div class="meta"><b>${esc(v.title || v.fileId)}</b><span>${fmtDate(v.openedAt)}</span></div></div>`).join("") || `<div class="empty">لم يفتح أي ملف بعد.</div>`}</div>
+    <h3 style="margin:18px 0 10px">⚡ الكويزات</h3>
+    <div class="list">${[...(s?.attempts || [])].map((a) =>
+      `<div class="row"><div class="ic">⚡</div><div class="meta"><b>${esc(a.quizTitle || "كويز")}</b><span>${fmtDate(a.createdAt)} • ${a.score}/${a.total} (${a.percent}%)</span></div></div>`).join("") || `<div class="empty">لم يحل أي كويز بعد.</div>`}</div>
+    <button class="btn btn-gold" data-action="close-modal" style="width:100%;margin-top:14px">إغلاق</button>`, true);
+}
+
+async function openEditQuizAnswers(quizId) {
+  const { doc, getDoc } = fb.api.fs;
+  const snap = await getDoc(doc(fb.db, "quizzes", quizId));
+  if (!snap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
+  const quiz = { id: snap.id, ...snap.data() };
+  openModal(`
+    <h2>✏️ تعديل الإجابات الصحيحة — ${esc(quiz.title)}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">غيّر الإجابة الصحيحة لأي سؤال واحفظ — بعد الحفظ اضغط "إعادة تصحيح كل المحاولات" فيعيد تصحيح كل الطلاب اللي حلوا الكويز ده بالإجابات الجديدة.</p>
+    <form id="edit-quiz-answers-form" data-id="${quiz.id}">
+      ${(quiz.questions || []).map((q, i) => `<div class="qblock">
+        <h4>${i + 1}. ${esc(q.q)}</h4>
+        <div class="field"><label>الإجابة الصحيحة</label>
+          <select class="eqa-correct" data-i="${i}">${(q.options || []).map((opt, j) =>
+            `<option value="${j}" ${((quiz.correctAnswers || [])[i] ?? q.correct) === j ? "selected" : ""}>${esc(opt)}</option>`).join("")}</select></div>
+      </div>`).join("")}
+      <button class="btn btn-gold" type="submit" style="width:100%">💾 حفظ الإجابات الجديدة</button>
+    </form>
+    <button class="btn btn-emerald" data-action="regrade-quiz" data-id="${quiz.id}" style="width:100%;margin-top:10px">🔄 إعادة تصحيح كل محاولات هذا الكويز</button>
+    <button class="btn btn-ghost" data-action="close-modal" style="width:100%;margin-top:10px">إغلاق</button>`, true);
+  document.getElementById("edit-quiz-answers-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const correctAnswers = [...document.querySelectorAll(".eqa-correct")].map((s) => Number(s.value));
+    const { doc, updateDoc, serverTimestamp } = fb.api.fs;
+    const answerHashes = [];
+    for (let i = 0; i < correctAnswers.length; i++) {
+      answerHashes.push(await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${correctAnswers[i]}`));
+    }
+    await updateDoc(doc(fb.db, "quizzes", quiz.id), { correctAnswers, answerHashes, updatedAt: serverTimestamp() });
+    toast("✅ تم حفظ الإجابات الجديدة — اضغط إعادة تصحيح لتطبيقها على كل المحاولات");
+  });
+}
+
+async function regradeQuiz(quizId) {
+  if (!isAdmin) { toast("⛔ إعادة التصحيح للأدمن فقط"); return; }
+  const { doc, getDoc, updateDoc, serverTimestamp, where } = fb.api.fs;
+  const qSnap = await getDoc(doc(fb.db, "quizzes", quizId));
+  if (!qSnap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
+  const quiz = { id: qSnap.id, ...qSnap.data() };
+  const att = await queryDocs("quizAttempts", [where("quizId", "==", quizId)]);
+  if (!att.length) { toast("لا توجد محاولات لهذا الكويز بعد"); return; }
+  const uids = new Set();
+  for (const a of att) {
+    const correct = [];
+    let score = 0;
+    for (let i = 0; i < (a.answers || []).length; i++) {
+      const hash = await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${a.answers[i]}`);
+      const ok = hash === (quiz.answerHashes || [])[i];
+      correct.push(ok);
+      if (ok) score++;
+    }
+    const total = a.answers.length;
+    const percent = total ? Math.round((score / total) * 100) : 0;
+    await updateDoc(doc(fb.db, "quizAttempts", a.id), {
+      score, percent, correct, overrides: {}, manualGrade: false, updatedAt: serverTimestamp(),
+    });
+    uids.add(a.uid);
+  }
+  for (const uid of uids) await recomputeLeaderboardFor(uid);
+  toast(`🔄 تمت إعادة تصحيح ${att.length} محاولة لـ ${uids.size} طالب — والترتيب اتحدث`);
+}
+
+async function adminEnrollStudent(studentUid, courseId) {
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  await setDoc(doc(fb.db, "enrollments", `${studentUid}_${courseId}`), {
+    uid: studentUid, courseId, status: "active", source: "admin_granted",
+    grantedBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  }, { merge: true });
+  await audit("enrollment_granted", { studentUid, courseId });
+}
+function courseProgressPct(courseId, lectures) {
+  if (!lectures?.length) return 0;
+  const done = lectures.filter((l) => progress.get(l.id)?.completed).length;
+  return Math.round((done / lectures.length) * 100);
+}
+
+/* ---------------- modal / routing ---------------- */
+function openModal(html, wide = false) {
+  const box = $("modal-box");
+  box.className = "modal-box" + (wide ? " wide" : "");
+  box.innerHTML = `<button class="x" data-action="close-modal" aria-label="إغلاق">✕</button>` + html;
+  $("modal").classList.add("open");
+}
+function closeModal() {
+  // Closing during a quiz = auto-submit (no escaping the exam by closing it).
+  if (quizRun && !quizRun.submitted) { submitQuiz(true); return; }
+  if (quizRun?.submitted) { quizRun = null; }
+  flushCurrentProgress();
+  $("modal").classList.remove("open");
+  $("modal-box").innerHTML = "";
+  currentLecture = null;
+}
+$("modal").addEventListener("click", (e) => { if (e.target === $("modal")) closeModal(); });
+
+/* ---------------- hamburger drawer ---------------- */
+function openDrawer() { $("nav-drawer").classList.add("open"); $("drawer-overlay").classList.add("open"); }
+function closeDrawer() { $("nav-drawer").classList.remove("open"); $("drawer-overlay").classList.remove("open"); }
+$("menu-btn").addEventListener("click", openDrawer);
+$("drawer-close").addEventListener("click", closeDrawer);
+$("drawer-overlay").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+function parseRoute() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [name, param] = h.split("/");
+  route = { name: name || "home", param: decodeURIComponent(param || "") };
+}
+window.addEventListener("hashchange", () => { parseRoute(); render(); });
+const go = (hash) => { if (location.hash === hash) { parseRoute(); render(); } else location.hash = hash; };
+
+/* ---------------- device push notifications (Web Push / VAPID) -------- */
+// The browser subscribes this device and saves the subscription in
+// Firestore (pushSubscriptions/{uid}); a scheduled job on the server sends
+// platform events to it, and the service worker shows them as system
+// notifications on the phone — like WhatsApp — even when the app is closed.
+// VAPID public key (safe to ship in the app); the private key never leaves
+// the server.
+const VAPID_PUBLIC_KEY = "BIBdcLuTUtsUF3QVxMsLbUMzxkMoSqMtlKwUiziUvWGIkcC7YSVr-f8bnKO_v5nDLTjMam0X1nSBjT-FshS3w7I";
+let pushState = "unknown"; // enabled | denied | unsupported | unknown
+function urlBase64ToUint8Array(base64) {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const b64 = (base64 + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(b64);
+  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+}
+async function refreshPushState() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !user) { pushState = "unsupported"; return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    pushState = sub ? "enabled" : (Notification.permission === "denied" ? "denied" : "unknown");
+  } catch { pushState = "unknown"; }
+}
+async function enablePush() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    toast("⚠️ جهازك أو متصفحك لا يدعم إشعارات الموبايل"); return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      toast("⛔ الإشعارات مرفوضة — فعّلها من إعدادات المتصفح للموقع");
+      pushState = "denied"; render(); return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    });
+    const { doc, setDoc, serverTimestamp } = fb.api.fs;
+    await setDoc(doc(fb.db, "pushSubscriptions", user.uid), {
+      uid: user.uid, subscription: sub.toJSON(), updatedAt: serverTimestamp(),
+    });
+    pushState = "enabled";
+    toast("🔔 تم تفعيل إشعارات الموبايل — هتوصلك على جهازك زي الواتساب حتى لو التطبيق مقفول");
+    render();
+  } catch (e) { toast(`⚠️ تعذر تفعيل الإشعارات (${e.message || "خطأ غير معروف"})`); }
+}
+async function disablePush() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe().catch(() => {});
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, "pushSubscriptions", user.uid)).catch(() => {});
+  } catch {}
+  pushState = "unknown";
+  toast("🔕 تم إيقاف إشعارات الموبايل");
+  render();
+}
+function pushButton() {
+  if (pushState === "unsupported") return "";
+  if (pushState === "enabled") return `<button class="btn btn-ghost btn-sm" data-action="disable-push">🔕 إشعارات الموبايل مفعّلة — إيقاف</button>`;
+  return `<button class="btn btn-emerald btn-sm" data-action="enable-push">🔔 فعّل إشعارات الموبايل على جهازك</button>`;
+}
+/* Banner shown at the top of every page for logged-in users who have not
+ * enabled device push yet, so every student sees the opt-in the first time
+ * they open the platform. Dismiss hides it for 3 days. */
+function pushBanner() {
+  if (!user || pushState !== "unknown") return "";
+  let dismissedUntil = 0;
+  try { dismissedUntil = Number(localStorage.getItem("ph-push-dismissed-until") || 0); } catch {}
+  if (Date.now() < dismissedUntil) return "";
+  return `<div class="notice" style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:14px">
+    <span>🔔 <b>فعّل إشعارات الموبايل</b> — عشان يوصلك إشعار على جهازك لما تنزل محاضرة جديدة أو يرد الأدمن على سؤالك.</span>
+    <span style="display:flex;gap:8px">
+      <button class="btn btn-emerald btn-sm" data-action="enable-push">تفعيل</button>
+      <button class="btn btn-ghost btn-sm" data-action="dismiss-push">مش دلوقتي</button>
+    </span></div>`;
+}
+
+/* ---------------- auth ---------------- */
+function openAuth(tab = "login") {
+  openModal(`
+    <img class="logo-sm" src="./assets/logo.jpg" alt="PH Academy">
+    <h2 style="text-align:center">بوابة الدخول الموحدة</h2>
+    <p style="text-align:center;color:var(--muted);margin-bottom:18px">PH ACADEMY — حسابك وتقدمك على كل أجهزتك</p>
+    <div class="tabs" style="justify-content:center">
+      <button data-action="auth-tab" data-tab="login" class="${tab === "login" ? "active" : ""}">🔐 تسجيل الدخول</button>
+      <button data-action="auth-tab" data-tab="register" class="${tab === "register" ? "active" : ""}">🎓 إنشاء حساب طالب</button>
+    </div>
+    ${tab === "login" ? `
+    <form id="login-form">
+      <div class="field"><label>البريد الإلكتروني</label>
+        <input id="login-email" type="email" required autocomplete="email" placeholder="example@mail.com"></div>
+      <div class="field"><label>كلمة المرور</label>
+        <input id="login-pass" type="password" required autocomplete="current-password" placeholder="••••••••"></div>
+      <button class="btn btn-gold" style="width:100%" type="submit">دخول إلى المنصة</button>
+      <p style="text-align:center;margin-top:14px">
+        <a href="#" data-action="forgot">نسيت كلمة المرور؟</a></p>
+    </form>` : `
+    <form id="register-form">
+      <div class="field"><label>الاسم بالكامل</label>
+        <input id="reg-name" required autocomplete="name" placeholder="اسمك الثلاثي"></div>
+      <div class="grid2">
+        <div class="field"><label>الرقم الجامعي (ID)</label>
+          <input id="reg-acuid" required placeholder="مثال: 202400123"></div>
+        <div class="field"><label>رقم الهاتف / الواتساب</label>
+          <input id="reg-phone" type="tel" autocomplete="tel" placeholder="01xxxxxxxxx"></div>
+      </div>
+      <div class="field"><label>البريد الإلكتروني</label>
+        <input id="reg-email" type="email" required autocomplete="email" placeholder="example@mail.com"></div>
+      <div class="grid2">
+        <div class="field"><label>كلمة المرور</label>
+          <input id="reg-pass" type="password" required minlength="6" autocomplete="new-password" placeholder="6 أحرف على الأقل"></div>
+        <div class="field"><label>تأكيد كلمة المرور</label>
+          <input id="reg-pass2" type="password" required autocomplete="new-password" placeholder="كرر كلمة المرور"></div>
+      </div>
+      <div class="field"><label>كود تفعيل كورس (اختياري)</label>
+        <input id="reg-code" placeholder="PH-XXXXX-XXXXX-XXXXX-XXXXX" style="font-family:monospace"></div>
+      <button class="btn btn-emerald" style="width:100%" type="submit">🎓 إنشاء حسابي وبدء التعلم</button>
+    </form>`}`);
+  const lf = $("login-form"), rf = $("register-form");
+  if (lf) lf.addEventListener("submit", handleLogin);
+  if (rf) rf.addEventListener("submit", handleRegister);
+}
+
+async function handleLogin(e) {
+  e.preventDefault();
+  try {
+    await fb.api.auth.signInWithEmailAndPassword(fb.auth,
+      $("login-email").value.trim(), $("login-pass").value);
+    closeModal();
+    toast("✅ تم تسجيل الدخول — تقدمك متزامن على كل أجهزتك");
+  } catch { toast("⚠️ بيانات الدخول غير صحيحة أو الحساب غير موجود"); }
+}
+
+async function handleRegister(e) {
+  e.preventDefault();
+  const name = $("reg-name").value.trim();
+  const acuId = $("reg-acuid").value.trim();
+  const phone = $("reg-phone").value.trim();
+  const email = $("reg-email").value.trim();
+  const pass = $("reg-pass").value;
+  if (pass !== $("reg-pass2").value) { toast("⚠️ كلمتا المرور غير متطابقتين"); return; }
+  const code = $("reg-code").value.trim();
+  try {
+    const cred = await fb.api.auth.createUserWithEmailAndPassword(fb.auth, email, pass);
+    await fb.api.auth.updateProfile(cred.user, { displayName: name }).catch(() => {});
+    const { doc, setDoc, serverTimestamp, collection, getDocs, query, where, limit } = fb.api.fs;
+    await setDoc(doc(fb.db, "users", cred.user.uid), {
+      name, acuId, phone, email, role: "student",
+      emailLower: email.toLowerCase(), nameLower: name.toLowerCase(),
+      acuIdLower: acuId.toLowerCase(),
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    if (email === ADMIN_EMAIL) {
+      await fb.api.auth.sendEmailVerification(cred.user).catch(() => {});
+      toast("📧 أرسلنا رابط تأكيد إلى إيميل الأدمن — فعّله ثم سجّل خروج ودخول لفتح لوحة الأدمن");
+    }
+    const open = await getDocs(query(collection(fb.db, "courses"),
+      where("published", "==", true), where("accessType", "==", "open"), limit(PAGE.courses)))
+      .catch(() => ({ docs: [] }));
+    for (const c of open.docs) {
+      await setDoc(doc(fb.db, "enrollments", `${cred.user.uid}_${c.id}`), {
+        uid: cred.user.uid, courseId: c.id, status: "active", source: "open_course",
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    if (code) {
+      user = cred.user;
+      await redeemActivationCode(code).catch((err) =>
+        toast(`⚠️ تم إنشاء الحساب لكن تعذر تفعيل الكود: ${err.message}`));
+    }
+    closeModal();
+    toast(`🎉 أهلاً بك يا ${name} — حسابك وتقدمك محفوظان على كل أجهزتك`);
+  } catch (err) {
+    toast(err.code === "auth/email-already-in-use"
+      ? "⚠️ هذا الإيميل مسجل بالفعل — سجّل دخولك"
+      : `⚠️ ${err.message || "تعذر إنشاء الحساب"}`);
+  }
+}
+
+async function handleForgot() {
+  // Ask for the email in its own form (prefilled from the login field),
+  // then send Firebase's reset email IN ARABIC to that registered email.
+  const prefilled = ($("login-email")?.value || "").trim();
+  openModal(`
+    <h2>🔑 إعادة تعيين كلمة المرور</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">اكتب بريدك الإلكتروني المسجل في المنصة، وهنبعت لك رابط إعادة تعيين كلمة المرور — افتحه من بريدك واكتب كلمة سر جديدة.</p>
+    <form id="forgot-form">
+      <div class="field"><label>البريد الإلكتروني</label>
+        <input id="forgot-email" type="email" required autocomplete="email" placeholder="example@mail.com" value="${esc(prefilled)}"></div>
+      <button class="btn btn-gold" style="width:100%" type="submit">📧 ابعت لي رابط إعادة التعيين</button>
+    </form>`, true);
+  $("forgot-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("forgot-email").value.trim();
+    try {
+      fb.auth.languageCode = "ar"; // reset email arrives in Arabic
+      await fb.api.auth.sendPasswordResetEmail(fb.auth, email);
+      closeModal();
+      toast("📧 أرسلنا رابط إعادة تعيين كلمة المرور إلى بريدك — افتح بريدك واضغط عليه");
+    } catch (err) {
+      // Don't reveal whether the email is registered.
+      closeModal();
+      toast("📧 لو البريد ده مسجل في المنصة، هيوصلك رابط إعادة التعيين خلال دقائق — راجع بريدك (ومجلد الرسائل غير المرغوبة)");
+    }
+  });
+}
+
+async function logout() {
+  flushCurrentProgress();
+  await fb.api.auth.signOut(fb.auth);
+  go("#/");
+  toast("تم تسجيل الخروج بنجاح");
+}
+
+/* ---------------- activation codes ---------------- */
+/**
+ * Spark redemption: ONE Firestore transaction — increment the code's
+ * usedCount by exactly 1 AND create the self-enrollment. Rules verify
+ * both halves with getAfter(); neither can happen alone.
+ */
+async function redeemActivationCode(code, expectedCourseId = "") {
+  const { doc, runTransaction, serverTimestamp } = fb.api.fs;
+  const hash = await codeHashOf(code);
+  const codeRef = doc(fb.db, "activationCodes", hash);
+  return runTransaction(fb.db, async (tx) => {
+    const codeSnap = await tx.get(codeRef);
+    if (!codeSnap.exists()) throw new Error("كود التفعيل غير صحيح");
+    const data = codeSnap.data();
+    if (expectedCourseId && data.courseId !== expectedCourseId) {
+      throw new Error("هذا الكود لا يخص هذا الكورس");
+    }
+    const enrollRef = doc(fb.db, "enrollments", `${user.uid}_${data.courseId}`);
+    const enrollSnap = await tx.get(enrollRef);
+    if (enrollSnap.exists() && enrollSnap.data().status === "active") {
+      return { alreadyEnrolled: true, courseId: data.courseId };
+    }
+    if (data.active !== true) throw new Error("هذا الكود موقوف");
+    if (tsMs(data.expiresAt) <= Date.now()) throw new Error("انتهت صلاحية هذا الكود");
+    if ((data.usedCount || 0) >= (data.maxUses || 0)) {
+      throw new Error("استُنفدت مرات استخدام هذا الكود");
+    }
+    tx.update(codeRef, { usedCount: (data.usedCount || 0) + 1, updatedAt: serverTimestamp() });
+    tx.set(enrollRef, {
+      uid: user.uid, courseId: data.courseId, status: "active",
+      source: "activation_code", codeHash: hash,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    return { alreadyEnrolled: false, courseId: data.courseId };
+  });
+}
+
+function openRedeem(courseId = "") {
+  if (!user) { openAuth("login"); toast("⚠️ سجّل دخولك أولاً ثم فعّل الكود"); return; }
+  const course = courseById(courseId);
+  openModal(`
+    <h2>🔑 تفعيل كورس بكود الاشتراك</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+      ${course ? `الكورس: <b style="color:var(--gold2)">${esc(course.title)}</b><br>` : ""}
+      أدخل كود التفعيل الذي استلمته وسيُفتح الكورس على حسابك في كل أجهزتك.</p>
+    <form id="redeem-form">
+      <div class="field"><label>كود التفعيل</label>
+        <input id="redeem-code" required placeholder="PH-XXXXX-XXXXX-XXXXX-XXXXX"
+          style="font-family:monospace" autocomplete="off"></div>
+      <button class="btn btn-gold" style="width:100%" type="submit">تفعيل الكورس</button>
+    </form>`);
+  $("redeem-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await redeemActivationCode($("redeem-code").value.trim(), courseId);
+      closeModal();
+      toast(r.alreadyEnrolled ? "✅ الكورس مفعّل على حسابك بالفعل"
+        : "🎉 تم تفعيل الكورس على حسابك في كل أجهزتك");
+      await refreshAll();
+      go(`#/course/${r.courseId}`);
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر تفعيل الكود"}`); }
+  });
+}
+
+async function enrollOpenCourse(course) {
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  await setDoc(doc(fb.db, "enrollments", `${user.uid}_${course.id}`), {
+    uid: user.uid, courseId: course.id, status: "active", source: "open_course",
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  await refreshAll();
+}
+
+/* ---------------- media Worker (direct upload/playback) ---------------- */
+const mediaReady = () => !!MEDIA_WORKER_URL;
+const MEDIA_SETUP_MSG = "⚠️ رفع وتشغيل الوسائط لسه بيجهز: تخزين الملفات المباشر غير مربوط بعد (خطوة إعداد واحدة من الأدمن). باقي المنصة شغال بالكامل.";
+async function mediaPost(path, body) {
+  const token = await user.getIdToken();
+  const res = await fetch(`${MEDIA_WORKER_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `media_worker_${res.status}`);
+  return data;
+}
+function putWithProgress(url, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
+    };
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
+      ? resolve() : reject(new Error(`upload_failed_${xhr.status}`));
+    xhr.onerror = () => reject(new Error("upload_network_error"));
+    xhr.send(file);
+  });
+}
+async function directUpload(file, { courseId, kind, ownerId, rendition = "" }, onProgress) {
+  if (!mediaReady()) throw new Error(MEDIA_SETUP_MSG);
+  const { uploadUrl, objectKey } = await mediaPost("/upload-url", {
+    courseId, kind, ownerId, rendition, fileName: file.name,
+    contentType: file.type || "application/octet-stream", sizeBytes: file.size,
+  });
+  await putWithProgress(uploadUrl, file, onProgress);
+  return objectKey;
+}
+async function mintPlaybackUrl(courseId, objectKey, lecture = null) {
+  if (!mediaReady()) throw new Error(MEDIA_SETUP_MSG);
+  const { playbackUrl } = await mediaPost("/playback-url", {
+    courseId, objectKey,
+    lectureId: lecture?.id || "", chapter: lecture?.chapter || "",
+  });
+  return playbackUrl;
+}
+
+/* ---------------- progress sync ---------------- */
+/* Throttled writes: at most 1/min of playback + pause/end/hide flush.
+ * Percent/completed monotonic; positionSeconds = exact resume point. */
+const progressState = new Map();
+async function writeProgress(lecture, video) {
+  if (!fb || !user || !lecture || !video.duration) return;
+  const st = progressState.get(lecture.id) || { maxPercent: 0 };
+  const percent = Math.max(st.maxPercent || 0, progress.get(lecture.id)?.percent || 0,
+    Math.min(100, Math.round((video.currentTime / video.duration) * 100)));
+  st.maxPercent = percent; st.lastWriteAt = Date.now();
+  st.lastPos = Math.floor(video.currentTime);
+  progressState.set(lecture.id, st);
+  const docData = {
+    uid: user.uid, courseId: lecture.courseId, lectureId: lecture.id,
+    positionSeconds: st.lastPos, percent, completed: percent >= 90,
+  };
+  progress.set(lecture.id, { ...docData, updatedAt: Date.now() });
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  await setDoc(doc(fb.db, "progress", `${user.uid}_${lecture.courseId}_${lecture.id}`),
+    { ...docData, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+  if (docData.completed) syncLeaderboard().catch(() => {});
+}
+function saveProgress(lecture, video, flush = false) {
+  // Admin preview must NOT create progress: the admin is not a student
+  // and must never show up in "completed lectures" or the leaderboard.
+  if (isAdmin) return;
+  if (!lecture || !video?.duration) return;
+  const st = progressState.get(lecture.id) || { lastWriteAt: 0, lastPos: -999, maxPercent: 0 };
+  progressState.set(lecture.id, st);
+  const pos = Math.floor(video.currentTime);
+  const completedNow = pos / video.duration >= 0.9 && (st.maxPercent || 0) < 90;
+  const due = Date.now() - (st.lastWriteAt || 0) >= 60000 &&
+    Math.abs(pos - (st.lastPos ?? -999)) >= 15;
+  if (flush || completedNow || due) {
+    clearTimeout(st.pendingTimer);
+    writeProgress(lecture, video);
+    return;
+  }
+  clearTimeout(st.pendingTimer);
+  st.pendingTimer = setTimeout(() => writeProgress(lecture, video), 60000);
+}
+function flushCurrentProgress() {
+  const video = $("player-el");
+  if (currentLecture && video) saveProgress(currentLecture, video, true);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushCurrentProgress();
+});
+window.addEventListener("pagehide", flushCurrentProgress);
+
+/* ---------------- video player ---------------- */
+async function openLecture(lecture) {
+  currentLecture = lecture;
+  openModal(`
+    <span class="badge">${esc(lecture.chapter || "محاضرة")}</span>
+    <h2 style="margin:10px 0 4px">${esc(lecture.title)}</h2>
+    <p style="color:var(--muted);margin-bottom:16px;line-height:1.9">${esc(lecture.description || "")}</p>
+    <div id="player-area"><div class="spinner"></div>
+      <p style="text-align:center;color:var(--muted)">⏳ جاري تجهيز المحاضرة داخل المنصة...</p></div>`, true);
+  // YouTube (unlisted) lecture: embedded player INSIDE the platform —
+  // the student never leaves for the YouTube app. Related videos are
+  // reduced (rel=0, modest branding); they can't be blocked entirely.
+  if (lecture.driveId || lecture.driveUrl) {
+    const course = courseById(lecture.courseId);
+    if (!hasLectureAccess(lecture, course)) {
+      $("player-area").innerHTML = `<div class="notice">🔒 هذه المحاضرة غير مفعّلة عندك.</div>
+        <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="lecture"
+          data-id="${lecture.id}" data-course="${lecture.courseId}" style="width:100%;margin-top:10px">
+          💳 اشترك في هذه المحاضرة${lecture.price ? ` — ${lecture.price} جنيه` : ""}</button>`;
+      return;
+    }
+    if (isAdmin) await ensureAdminEnrollment(lecture.courseId);
+    const done = progress.get(lecture.id)?.completed;
+    const did = lecture.driveId || extractDriveId(lecture.driveUrl);
+    $("player-area").innerHTML = `
+      <div class="pro-player"><iframe src="https://drive.google.com/file/d/${esc(did)}/preview"
+        title="${esc(lecture.title)}" allow="autoplay" allowfullscreen></iframe></div>
+      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        ${isAdmin ? `<span class="badge">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+          : done ? `<span class="badge teal">✅ مكتملة</span>`
+          : `<button class="btn btn-emerald btn-sm" data-action="yt-complete" data-id="${lecture.id}">✅ سجّل إني شاهدت المحاضرة</button>`}
+        <span class="badge teal">📁 تشغيل من جوجل درايف داخل المنصة</span>
+      </div>`;
+    return;
+  }
+  if (lecture.youtubeId) {
+    const course = courseById(lecture.courseId);
+    if (!hasLectureAccess(lecture, course)) {
+      $("player-area").innerHTML = `<div class="notice">🔒 هذه المحاضرة غير مفعّلة عندك.
+        اشترك فيها منفردة أو في فصلها أو في الكورس كاملاً.</div>
+        <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="lecture"
+          data-id="${lecture.id}" data-course="${lecture.courseId}" style="width:100%;margin-top:10px">
+          💳 اشترك في هذه المحاضرة${lecture.price ? ` — ${lecture.price} جنيه` : ""}</button>`;
+      return;
+    }
+    if (isAdmin) await ensureAdminEnrollment(lecture.courseId);
+    const done = progress.get(lecture.id)?.completed;
+    $("player-area").innerHTML = `
+      <div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:14px;border:1px solid var(--line)">
+        <iframe src="https://www.youtube-nocookie.com/embed/${esc(lecture.youtubeId)}?rel=0&modestbranding=1"
+          title="${esc(lecture.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        ${isAdmin ? `<span class="badge">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+          : done ? `<span class="badge teal">✅ مكتملة</span>`
+          : `<button class="btn btn-emerald btn-sm" data-action="yt-complete" data-id="${lecture.id}">✅ سجّل إني شاهدت المحاضرة</button>`}
+        <span class="badge teal">▶️ تشغيل داخل المنصة</span>
+      </div>`;
+    return;
+  }
+  if (!lecture.objectKey) {
+    $("player-area").innerHTML = `<div class="notice">🎬 هذه المحاضرة لم يُرفع ملفها بعد داخل المنصة.</div>`;
+    return;
+  }
+  if (!mediaReady()) {
+    $("player-area").innerHTML = `<div class="notice">${MEDIA_SETUP_MSG}</div>`;
+    return;
+  }
+  const course = courseById(lecture.courseId);
+  if (!hasLectureAccess(lecture, course)) {
+    $("player-area").innerHTML = `<div class="notice">🔒 هذه المحاضرة غير مفعّلة عندك.
+      اشترك فيها منفردة أو في فصلها أو في الكورس كاملاً.</div>
+      <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="lecture"
+        data-id="${lecture.id}" data-course="${lecture.courseId}" style="width:100%;margin-top:10px">
+        💳 اشترك في هذه المحاضرة${lecture.price ? ` — ${lecture.price} جنيه` : ""}</button>`;
+    return;
+  }
+  try {
+    if (isAdmin) await ensureAdminEnrollment(lecture.courseId);
+    let url;
+    try {
+      url = await mintPlaybackUrl(lecture.courseId, lecture.objectKey, lecture);
+    } catch (e) {
+      // Backend said not-enrolled (e.g. enrollment was missing): create the
+      // admin enrollment and retry once instead of showing a lock message.
+      if (isAdmin && /not_enrolled/.test(e.message || "")) {
+        await ensureAdminEnrollment(lecture.courseId);
+        url = await mintPlaybackUrl(lecture.courseId, lecture.objectKey, lecture);
+      } else throw e;
+    }
+    const isAudio = (lecture.mimeType || "").startsWith("audio/");
+    const renditions = lecture.renditionKeys || {};
+    const qualityOpts = `<option value="">الجودة الأصلية</option>` +
+      Object.keys(renditions).sort((a, b) => Number(b) - Number(a))
+        .map((q) => `<option value="${esc(q)}">${esc(q)}p</option>`).join("");
+    $("player-area").innerHTML = `
+      ${isAudio
+        ? `<audio id="player-el" class="player" controls autoplay src="${esc(url)}"></audio>`
+        : `<video id="player-el" class="player" controls autoplay playsinline
+             preload="metadata" src="${esc(url)}"></video>`}
+      <div class="player-bar">
+        <label>السرعة <select id="player-speed">
+          ${[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) =>
+            `<option value="${s}" ${s === 1 ? "selected" : ""}>${s}x</option>`).join("")}
+        </select></label>
+        <label>الجودة <select id="player-quality">${qualityOpts}</select></label>
+        <span class="badge teal" id="player-progress-badge"></span>
+      </div>`;
+    const video = $("player-el");
+    const badge = $("player-progress-badge");
+    const showBadge = () => {
+      const p = progress.get(lecture.id);
+      badge.textContent = p ? `تقدمك: ${p.percent || 0}%${p.completed ? " ✅ مكتملة" : ""}` : "";
+    };
+    showBadge();
+    const lastPos = progress.get(lecture.id)?.positionSeconds || 0;
+    if (lastPos > 5) {
+      video.addEventListener("loadedmetadata", () => {
+        if (lastPos < video.duration - 5) {
+          video.currentTime = lastPos;
+          toast(`▶️ أكملنا من حيث توقفت (${fmtClock(lastPos)})`);
+        }
+      }, { once: true });
+    }
+    $("player-speed").addEventListener("change", (e) => { video.playbackRate = Number(e.target.value); });
+    $("player-quality").addEventListener("change", async (e) => {
+      const key = e.target.value ? renditions[e.target.value] : lecture.objectKey;
+      if (!key) return;
+      const { currentTime, playbackRate, paused } = video;
+      try {
+        video.src = await mintPlaybackUrl(lecture.courseId, key, lecture);
+        video.addEventListener("loadedmetadata", () => {
+          video.currentTime = currentTime; video.playbackRate = playbackRate;
+          if (!paused) video.play().catch(() => {});
+        }, { once: true });
+      } catch { toast("⚠️ تعذر تبديل الجودة"); }
+    });
+    video.addEventListener("timeupdate", () => { saveProgress(lecture, video); showBadge(); });
+    video.addEventListener("pause", () => saveProgress(lecture, video, true));
+    video.addEventListener("ended", () => { saveProgress(lecture, video, true); showBadge(); });
+  } catch (err) {
+    $("player-area").innerHTML =
+      `<div class="notice red">⚠️ تعذر تشغيل المحاضرة (${esc(err.message)}). تأكد أن الكورس مفعّل على حسابك.
+      ${isAdmin ? `<br><small style="direction:ltr;display:block;text-align:left">تشخيص للأدمن — courseId: ${esc(lecture.courseId)} | key: ${esc(lecture.objectKey || "")}</small>` : ""}</div>`;
+  }
+}
+
+/* ---------------- file viewer ---------------- */
+// Record that this student opened a file, so the admin can follow up
+// per student (files he opened, when). Admin previews are never recorded.
+async function recordFileView(file) {
+  if (!fb || !user || isAdmin || !file?.id) return;
+  const { doc, setDoc, serverTimestamp } = fb.api.fs;
+  await setDoc(doc(fb.db, "fileViews", `${user.uid}_${file.id}`), {
+    uid: user.uid, courseId: file.courseId || "", fileId: file.id,
+    title: file.title || "", openedAt: serverTimestamp(),
+  }, { merge: true }).catch(() => {});
+}
+
+async function openFile(file) {
+  openModal(`
+    <span class="badge teal">${esc(file.category || "ملف")}</span>
+    <h2 style="margin:10px 0 4px">${esc(file.title)}</h2>
+    <p style="color:var(--muted);margin-bottom:16px;line-height:1.9">${esc(file.description || "")}</p>
+    <div id="file-area"><div class="spinner"></div></div>`, true);
+  // Google Drive file: preview inside the platform, or open directly in Drive.
+  if (file.driveId || file.driveUrl) {
+    const course = courseById(file.courseId);
+    if (!isAdmin && !hasAccess(course)) {
+      $("file-area").innerHTML = `<div class="notice">🔒 هذا الملف غير مفعّل عندك — اشترك في الكورس أولاً.</div>`;
+      return;
+    }
+    const id = file.driveId || extractDriveId(file.driveUrl);
+    recordFileView(file);
+    $("file-area").innerHTML = `
+      <iframe class="doc" src="https://drive.google.com/file/d/${esc(id)}/preview" title="${esc(file.title)}"></iframe>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn btn-emerald" href="https://drive.google.com/file/d/${esc(id)}/view" target="_blank" rel="noopener">📁 فتح الملف على جوجل درايف</a>
+      </div>`;
+    return;
+  }
+  if (!file.objectKey) {
+    $("file-area").innerHTML = file.richContent
+      ? `<div class="panel" style="white-space:pre-line;line-height:2">${esc(file.richContent)}</div>`
+      : `<div class="notice">📁 هذا الملف لم يُرفع بعد داخل المنصة.</div>`;
+    return;
+  }
+  if (!mediaReady()) {
+    $("file-area").innerHTML = `<div class="notice">${MEDIA_SETUP_MSG}</div>`;
+    return;
+  }
+  try {
+    if (isAdmin) await ensureAdminEnrollment(file.courseId);
+    let url;
+    try {
+      url = await mintPlaybackUrl(file.courseId, file.objectKey);
+    } catch (e) {
+      if (isAdmin && /not_enrolled/.test(e.message || "")) {
+        await ensureAdminEnrollment(file.courseId);
+        url = await mintPlaybackUrl(file.courseId, file.objectKey);
+      } else throw e;
+    }
+    recordFileView(file);
+    const mime = file.mimeType || "";
+    const preview = mime === "application/pdf"
+      ? `<iframe class="doc" src="${esc(url)}" title="${esc(file.title)}"></iframe>`
+      : mime.startsWith("image/")
+        ? `<img src="${esc(url)}" alt="${esc(file.title)}" style="max-height:60vh;display:block;margin:0 auto;border-radius:14px">`
+        : mime.startsWith("video/")
+          ? `<video class="player" controls playsinline src="${esc(url)}"></video>`
+          : mime.startsWith("audio/")
+            ? `<audio class="player" controls src="${esc(url)}"></audio>`
+            : `<p style="color:var(--muted);line-height:1.9">هذا النوع يُفتح بصيغته الأصلية من الزر التالي.</p>`;
+    $("file-area").innerHTML = `${preview}
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn btn-emerald" href="${esc(url)}" download="${esc(file.fileName || "")}"
+           target="_blank" rel="noopener">📥 تحميل الملف الأصلي ${fmtSize(file.sizeBytes)}</a>
+      </div>`;
+  } catch (err) {
+    $("file-area").innerHTML = `<div class="notice red">⚠️ تعذر فتح الملف (${esc(err.message)})</div>`;
+  }
+}
+
+/* ---------------- quizzes ---------------- */
+/* Spark grading vs salted answerHashes (see ARCHITECTURE.md tradeoff).
+ * Tightened (2026-12-11): shuffled questions + shuffled options per attempt,
+ * max-attempts limit, tab-switch/blur detection with auto-submit, and
+ * copy/right-click disabled while the quiz is open. This stops casual
+ * cheating; a determined student can still not be fully stopped without
+ * server-side grading (Blaze Functions), which Farag ruled out for now. */
+const shuffleArray = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+let quizGuards = null;
+function installQuizGuards() {
+  removeQuizGuards();
+  const onVisibility = () => {
+    if (!quizRun || quizRun.submitted) return;
+    if (document.visibilityState === "hidden") registerQuizViolation("tab");
+  };
+  const onBlur = () => {
+    if (!quizRun || quizRun.submitted) return;
+    registerQuizViolation("blur");
+  };
+  const block = (e) => { e.preventDefault(); };
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("blur", onBlur);
+  document.addEventListener("contextmenu", block);
+  document.addEventListener("copy", block);
+  document.addEventListener("cut", block);
+  document.addEventListener("paste", block);
+  quizGuards = { onVisibility, onBlur, block };
+}
+function removeQuizGuards() {
+  if (!quizGuards) return;
+  document.removeEventListener("visibilitychange", quizGuards.onVisibility);
+  window.removeEventListener("blur", quizGuards.onBlur);
+  document.removeEventListener("contextmenu", quizGuards.block);
+  document.removeEventListener("copy", quizGuards.block);
+  document.removeEventListener("cut", quizGuards.block);
+  document.removeEventListener("paste", quizGuards.block);
+  quizGuards = null;
+}
+function registerQuizViolation(kind) {
+  if (!quizRun || quizRun.submitted) return;
+  quizRun.violations = (quizRun.violations || 0) + 1;
+  const n = quizRun.violations;
+  if (n >= 3) {
+    toast("⚠️ تم رصد مغادرة صفحة الامتحان 3 مرات — سيتم تسليم الكويز تلقائياً");
+    submitQuiz(true);
+  } else {
+    toast(`⚠️ تنبيه (${n}/3): مغادرة صفحة الامتحان أثناء الكويز قد تؤدي لتسليمه تلقائياً`);
+  }
+}
+async function openQuiz(quiz) {
+  const questions = quiz.questions || [];
+  if (!questions.length) { toast("⚠️ هذا الكويز بدون أسئلة بعد"); return; }
+  if (isAdmin) await ensureAdminEnrollment(quiz.courseId);
+  // Max attempts: new quizzes default to 1 (set in the admin form); old
+  // quizzes without the field stay unlimited so nothing already published breaks.
+  const maxAttempts = quiz.maxAttempts ?? 0;
+  if (!isAdmin && maxAttempts > 0) {
+    const used = attempts.filter((a) => a.quizId === quiz.id).length;
+    if (used >= maxAttempts) {
+      toast(`⚠️ استنفدت محاولات هذا الكويز (${used}/${maxAttempts}) — تواصل مع الأدمن`);
+      return;
+    }
+  }
+  // Shuffle question order and option order per attempt; grading maps back
+  // through the saved order so the salted hashes still match.
+  const order = shuffleArray(questions.map((_, i) => i));
+  const optionOrder = questions.map((q) => shuffleArray((q.options || []).map((_, i) => i)));
+  quizRun = { quiz, answers: Array(questions.length).fill(-1), timerId: null,
+    endsAt: quiz.duration ? Date.now() + quiz.duration * 60000 : 0,
+    order, optionOrder, violations: 0, startedAt: Date.now(), submitted: false };
+  installQuizGuards();
+  renderQuizRunner();
+  if (quizRun.endsAt) {
+    quizRun.timerId = setInterval(() => {
+      const left = Math.max(0, Math.round((quizRun.endsAt - Date.now()) / 1000));
+      const el = $("quiz-timer");
+      if (el) el.textContent = `⏱️ ${fmtClock(left)}`;
+      if (left <= 0) { clearInterval(quizRun.timerId); submitQuiz(true); }
+    }, 1000);
+  }
+}
+function renderQuizRunner(review = null) {
+  const { quiz, answers } = quizRun;
+  const questions = quiz.questions || [];
+  // Display order is shuffled per attempt; data-q/data-opt always carry the
+  // ORIGINAL indexes so grading against answerHashes stays correct.
+  const order = quizRun.order || questions.map((_, i) => i);
+  const optionOrder = quizRun.optionOrder || questions.map((q) => (q.options || []).map((_, i) => i));
+  const maxAttempts = quiz.maxAttempts ?? 0;
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <h2>⚡ ${esc(quiz.title)}</h2>
+      ${quizRun.endsAt && !review ? `<span class="timer" id="quiz-timer">⏱️ ${fmtClock((quizRun.endsAt - Date.now()) / 1000)}</span>` : ""}
+    </div>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">${esc(quiz.description || "")}
+      ${quiz.duration ? `• المدة ${quiz.duration} دقيقة` : ""} • ${questions.length} سؤال
+      ${quiz.passScore ? `• النجاح من ${quiz.passScore}%` : ""}
+      ${maxAttempts > 0 ? `• المحاولات المسموحة: ${maxAttempts}` : ""}</p>
+    ${!review ? `<div class="notice" style="margin-bottom:16px">🛡️ نظام الامتحان مشدد: الأسئلة والاختيارات بترتيب عشوائي،
+      والنسخ والكليك اليمين متعطلين، ومغادرة صفحة الامتحان 3 مرات بتسلّم الكويز تلقائياً.
+      ${quizRun.violations ? `تنبيهاتك حتى الآن: ${quizRun.violations}/3` : ""}</div>` : ""}
+    ${review ? `<div class="notice ${review.percent >= (quiz.passScore || 60) ? "teal" : "red"}" style="text-align:center">
+      <b style="font-size:1.6rem">${review.score} / ${review.total} (${review.percent}%)</b><br>
+      ${review.percent >= (quiz.passScore || 60) ? "🎉 أحسنت! اجتزت الكويز" : "💪 حاول مرة أخرى — راجع إجاباتك بالأسفل"}
+      <br>تم حفظ نتيجتك وتظهر لك وللأدمن على كل الأجهزة.
+      ${review.finalOnly ? "<br>🏆 هذا امتحان نهائي: الإجابات الصحيحة لا تظهر للطالب، والنتيجة فقط هي الظاهرة." : ""}</div>` : ""}
+    ${review?.finalOnly ? `<div class="notice">🏆 الامتحان النهائي انتهى — نتيجتك محفوظة وستظهر للأدمن. لا يمكن مراجعة الأسئلة والإجابات في الامتحان النهائي.</div>`
+    : order.map((i, d) => {
+      const q = questions[i];
+      return `
+      <div class="qblock">
+        <h4>${d + 1}. ${esc(q.q)}</h4>
+        ${optionOrder[i].map((j, k) => {
+          const opt = (q.options || [])[j];
+          let cls = answers[i] === j ? "sel" : "";
+          // After submit (never during the exam) the student sees the
+          // correct answer too — his choice marked ✅/❌, the right answer
+          // marked "الإجابة الصحيحة".
+          const correctIdx = (quiz.correctAnswers || [])[i];
+          if (review) {
+            if (answers[i] === j) cls = review.correct[i] ? "right" : "wrong";
+            else if (j === correctIdx) cls = "right";
+          }
+          return `<div class="opt ${cls}" ${review ? "" : `data-action="quiz-opt" data-q="${i}" data-opt="${j}"`}>
+            <span>${"أبجد"[k] || k + 1}.</span><span>${esc(opt)}</span>
+            ${review && answers[i] === j ? `<span>${review.correct[i] ? "✅" : "❌"}</span>`
+              : review && j === correctIdx ? `<span>✅ الإجابة الصحيحة</span>` : ""}
+          </div>`;
+        }).join("")}
+        ${review && review.explanations?.[i]
+          ? `<p style="color:var(--teal);line-height:1.9;margin-top:8px">💡 ${esc(review.explanations[i])}</p>` : ""}
+      </div>`;}).join("")}
+    ${review
+      ? `<button class="btn btn-gold" data-action="close-modal" style="width:100%">إغلاق</button>`
+      : `<button class="btn btn-gold" data-action="quiz-submit" style="width:100%">تسليم الكويز وتصحيحه</button>`}`,
+  true);
+}
+async function submitQuiz(auto = false) {
+  if (!quizRun || quizRun.submitted) return;
+  const { quiz, answers } = quizRun;
+  if (quizRun.timerId) clearInterval(quizRun.timerId);
+  if (!auto && answers.includes(-1) &&
+      !confirm("فيه أسئلة بدون إجابة — تسليم الكويز على كده؟")) {
+    if (quizRun.endsAt) openQuizKeepTimer();
+    return;
+  }
+  quizRun.submitted = true;
+  removeQuizGuards();
+  try {
+    const correct = [];
+    let score = 0;
+    for (let i = 0; i < answers.length; i++) {
+      const hash = await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${answers[i]}`);
+      const ok = hash === (quiz.answerHashes || [])[i];
+      correct.push(ok);
+      if (ok) score++;
+    }
+    const total = answers.length;
+    const percent = total ? Math.round((score / total) * 100) : 0;
+    // Admin preview: show the result locally only. Never save an attempt
+    // or points for the admin — he is not a student.
+    if (isAdmin) {
+      renderQuizRunner({ score, total, percent, correct, explanations: [],
+        finalOnly: quiz.isFinal });
+      toast("👑 معاينة أدمن — النتيجة لم تُحفظ، لأنك لست طالباً");
+      return;
+    }
+    const { collection, addDoc, serverTimestamp } = fb.api.fs;
+    await addDoc(collection(fb.db, "quizAttempts"), {
+      uid: user.uid, quizId: quiz.id, courseId: quiz.courseId, quizTitle: quiz.title,
+      score, total, percent, answers, correct,
+      // Snapshot of questions + correct answers at submit time, so the admin
+      // can review/re-grade this attempt even if the quiz is later edited.
+      qSnapshot: (quiz.questions || []).map((q, i) => ({
+        q: q.q, options: q.options || [],
+        correct: (quiz.correctAnswers || [])[i] ?? -1,
+      })),
+      gradedBy: "spark_hash",
+      violations: quizRun.violations || 0, autoSubmitted: auto,
+      durationSeconds: Math.round((Date.now() - (quizRun.startedAt || Date.now())) / 1000),
+      createdAt: serverTimestamp(),
+    });
+    attempts.unshift({ quizId: quiz.id, quizTitle: quiz.title, score, total, percent,
+      courseId: quiz.courseId, createdAt: Date.now() });
+    await syncLeaderboard().catch(() => {});
+    if (quiz.isFinal) {
+      renderQuizRunner({ score, total, percent, correct, explanations: [], finalOnly: true });
+    } else {
+      renderQuizRunner({ score, total, percent, correct, explanations: [] });
+    }
+    toast(auto ? "⏱️ انتهى الوقت — تم تسليم الكويز وتصحيحه" : "⚡ تم تصحيح الكويز وحفظ نتيجتك");
+  } catch (err) { toast(`⚠️ ${err.message || "تعذر تسليم الكويز"}`); }
+}
+function openQuizKeepTimer() { /* timer continues via existing interval */ }
+
+/* ---------------- views ---------------- */
+function renderNav() {
+  const items = [["home", "🏠 الرئيسية", "#/"]];
+  if (user) {
+    items.push(["courses", "📚 الكورسات", "#/courses"],
+      ["dashboard", "🎓 لوحتي", "#/dashboard"],
+      ["leaderboard", "🏆 ترتيب المتفوقين", "#/leaderboard"],
+      ["notifications", `🔔 الإشعارات${notifications.length ? ` (${notifications.length})` : ""}`, "#/notifications"]);
+    if (isAdmin || isModerator) items.push(["admin", isAdmin ? "👑 لوحة الأدمن" : "🛡️ لوحة الإشراف", "#/admin"]);
+    items.push(["logout", "🚪 خروج", ""]);
+  } else {
+    items.push(["login", "🔐 تسجيل الدخول", ""], ["register", "🎓 حساب طالب جديد", ""]);
+  }
+  $("main-nav").innerHTML = items.map(([name, label, hash]) =>
+    `<button data-action="nav" data-nav="${name}" data-hash="${hash}"
+       class="${route.name === name || (name === "home" && route.name === "home") ? "active" : ""}">${label}</button>`
+  ).join("");
+}
+
+function courseCard(course) {
+  const access = hasAccess(course);
+  const enrolled = enrollments.has(course.id);
+  return `<article class="card">
+    <div class="course-cover">
+      ${course.coverImage
+        ? `<img class="cover-img" src="${course.coverImage}" alt="${esc(course.title)}">`
+        : `<img src="./assets/logo.jpg" alt="PH Academy">`}
+      <span class="cover-badge badge">${esc(course.badge || "PH Academy")}</span>
+    </div>
+    <div class="cbody">
+    ${course.accessType === "open"
+      ? `<span class="badge open">مفتوح للجميع</span>`
+      : enrolled || isAdmin
+        ? `<span class="badge teal">✅ مفعّل على حسابك</span>`
+        : `<span class="badge lock">🔒 بكود تفعيل</span>`}
+    ${isAdmin && course.published !== true ? `<span class="badge lock">غير منشور</span>` : ""}
+    <h3>${esc(course.title)}</h3>
+    <p class="clamp">${esc(course.description || "")}</p>
+    ${course.price ? `<div class="course-price" style="margin-top:10px">${course.price} جنيه</div>`
+      : `<div style="margin-top:10px"><span class="badge teal">كورس مجاني</span></div>`}
+    <div class="foot">
+      ${access
+        ? `<button class="btn btn-gold btn-sm" data-action="open-course" data-id="${course.id}">دخول الكورس ←</button>`
+        : `<button class="btn btn-gold btn-sm" data-action="redeem" data-id="${course.id}">🔑 تفعيل بكود</button>
+           <button class="btn btn-ghost btn-sm" data-action="open-course" data-id="${course.id}">معاينة</button>`}
+    </div>
+    </div>
+  </article>`;
+}
+
+function viewHome() {
+  const myCount = enrollments.size;
+  const doneCount = [...progress.values()].filter((p) => p.completed).length;
+  return `
+  <section class="hero">
+    <img class="logo" src="./assets/logo.jpg" alt="PH Academy">
+    <h1>منصة متكاملة بها كل ما يحتاجه<br><span class="grad">طالب الصيدلة ليتفوق</span></h1>
+    <p>منصة PH Academy بتساعدك تذاكر صح، تختار كورساتك، وتوصل لأعلى درجاتك في كلية الصيدلة بكل سهولة وراحة.</p>
+    <div class="cta">
+      ${user
+        ? `<button class="btn btn-gold" data-action="nav" data-nav="courses" data-hash="#/courses">📚 تصفح الكورسات</button>
+           <button class="btn btn-emerald" data-action="nav" data-nav="dashboard" data-hash="#/dashboard">🎓 لوحتي التعليمية</button>`
+        : `<button class="btn btn-gold" data-action="auth" data-tab="register">🎓 إنشاء حساب طالب</button>
+           <button class="btn btn-ghost" data-action="auth" data-tab="login">🔐 تسجيل الدخول</button>`}
+    </div>
+    <div class="stats">
+      <div class="stat"><b class="count" data-count="${user ? courses.length : 0}">${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
+      ${isAdmin
+        ? `<div class="stat"><b class="count" data-count="${courses.length}">${courses.length}</b><span>كورس في المنصة (كورساتك)</span></div>`
+        : `<div class="stat"><b class="count" data-count="${user ? myCount : 0}">${user ? myCount : "—"}</b><span>كورس مفعّل عندك</span></div>
+           <div class="stat"><b class="count" data-count="${user ? doneCount : 0}">${user ? doneCount : "—"}</b><span>محاضرة مكتملة</span></div>
+           <div class="stat"><b class="count" data-count="${user ? attempts.length : 0}">${user ? attempts.length : "—"}</b><span>كويز تم حله</span></div>`}
+    </div>
+  </section>
+  ${user && user.email === ADMIN_EMAIL && !user.emailVerified
+    ? `<div class="notice" style="margin-top:26px">👑 <b>حساب الأدمن:</b> أكّد بريدك الإلكتروني من رابط التأكيد
+       الذي أرسلناه إلى ${esc(ADMIN_EMAIL)}، ثم سجّل خروج ودخول لفتح لوحة الأدمن وصلاحيات الرفع والإدارة.
+       <button class="btn btn-gold btn-sm" data-action="resend-verify" style="margin-inline-start:10px">إعادة إرسال رابط التأكيد</button></div>` : ""}
+  <section class="section">
+    <h2>إزاي <span class="accent">PH Academy</span> بتشتغل؟</h2>
+    <p class="sub">خمس خطوات بس تفصلك عن التفوق.</p>
+    <div class="steps">
+      <div class="step"><div class="num">1</div><b>اختار كورسك</b><p>تصفح كورسات المنصة واختار اللي محتاجه.</p></div>
+      <div class="step"><div class="num">2</div><b>فعّل اشتراكك</b><p>بكود تفعيل أو بالدفع — إنستا باي أو فودافون كاش.</p></div>
+      <div class="step"><div class="num">3</div><b>ذاكر واتمرّن</b><p>شاهد المحاضرات داخل المنصة وحل الكويزات.</p></div>
+      <div class="step"><div class="num">4</div><b>تابع تقدمك</b><p>تقدمك محفوظ ومتزامن على كل أجهزتك.</p></div>
+      <div class="step"><div class="num">5</div><b>اسأل ونافس</b><p>اسأل تحت كل محاضرة ونافس في ترتيب المتفوقين.</p></div>
+    </div>
+  </section>
+  ${user ? `
+  <section class="section">
+    <h2>🔑 تفعيل كورس <span class="accent">بكود الاشتراك</span></h2>
+    <p class="sub">استلمت كود تفعيل؟ فعّله هنا وسيُفتح الكورس على حسابك في كل أجهزتك.</p>
+    <div class="panel toolbar" style="margin:0">
+      <div class="grow"><input id="home-redeem-code" class="searchbox"
+        placeholder="PH-XXXXX-XXXXX-XXXXX-XXXXX" style="font-family:monospace"></div>
+      <button class="btn btn-gold" data-action="home-redeem">تفعيل الكورس</button>
+    </div>
+  </section>
+  <section class="section">
+    <h2>📚 كورسات <span class="accent">المنصة</span></h2>
+    <p class="sub">اختر كورسك وابدأ التعلم من أي جهاز.</p>
+    ${courses.length
+      ? `<div class="carousel-wrap">
+          <button class="car-btn prev" data-action="car-scroll" data-dir="-1" aria-label="السابق">‹</button>
+          <div class="carousel" id="courses-carousel">${courses.slice(0, 12).map(courseCard).join("")}</div>
+          <button class="car-btn next" data-action="car-scroll" data-dir="1" aria-label="التالي">›</button>
+        </div>`
+      : `<div class="empty"><span class="big">📚</span>لا توجد كورسات منشورة بعد — قريباً بإذن الله.</div>`}
+  </section>
+  <section class="section">
+    <h2>📦 باقات <span class="accent">المحاضرات</span></h2>
+    <p class="sub">الباقات كورسات برضو — اشترك في اللي يناسبك: محاضرة واحدة أو مجموعة محاضرات.</p>
+    ${homePackages.length ? `<div class="cards">${homePackages.slice(0, 6).map((p) => {
+      // A package is fully independent: its cover is ONLY its own coverImage
+      // (never the course's), and it never shows the course title — editing
+      // a course must not change any package, and vice versa.
+      const cover = p.coverImage || "";
+      return `<article class="card">
+      <div class="course-cover">
+        ${cover ? `<img class="cover-img" src="${cover}" alt="${esc(p.title)}">`
+          : `<img src="./assets/logo.jpg" alt="PH Academy">`}
+        <span class="cover-badge badge">📦 باقة</span>
+      </div>
+      <div class="cbody">
+      <h3>${esc(p.title)}</h3>
+      <p>${(p.lectureIds || []).length} محاضرة</p>
+      <div class="course-price" style="margin-top:10px">${p.price ? `${p.price} جنيه` : "مجانية"}</div>
+      <div class="foot">
+        ${p.price
+          ? `<button class="btn btn-emerald btn-sm" data-action="pay-subscribe" data-kind="package"
+              data-id="${p.id}" data-course="${p.courseId}">💳 اشترك — ${p.price} جنيه</button>`
+          : `<button class="btn btn-emerald btn-sm" data-action="free-package"
+              data-id="${p.id}" data-course="${p.courseId}">✅ فعّل الباقة مجاناً</button>`}
+        <button class="btn btn-ghost btn-sm" data-action="open-course" data-id="${p.courseId}">معاينة الكورس</button>
+      </div>
+      </div>
+    </article>`;}).join("")}</div>`
+      : `<div class="empty"><span class="big">📦</span>لا يوجد باقات حاليا.</div>`}
+  </section>` : `
+  <section class="section">
+    <div class="cards">
+      <article class="card"><span class="badge">🎬 محاضرات</span><h3>شاهد داخل المنصة</h3>
+        <p>تشغيل مباشر بسرعات من 0.5x إلى 2x، واختيار جودة عند توفر نسخ، واستكمال تلقائي من حيث توقفت.</p></article>
+      <article class="card"><span class="badge teal">📁 ملفات</span><h3>ملفات بصيغتها الأصلية</h3>
+        <p>افتح وحمّل ملفات الكورس داخل المنصة كما رفعها الدكتور بالضبط.</p></article>
+      <article class="card"><span class="badge">⚡ كويزات</span><h3>قيّم نفسك أول بأول</h3>
+        <p>كويزات بتصحيح فوري ونتائج محفوظة تظهر لك على كل أجهزتك.</p></article>
+    </div>
+  </section>`}
+  <section class="section pro-pricing">
+    <h2>خطط <span class="accent">الاشتراك</span></h2>
+    <p class="sub">ادفع على قد احتياجك — محاضرة، باقة، أو الكورس كامل. الأسعار ظاهرة على كل كورس وباقة داخل المنصة.</p>
+    <div class="cards">
+      <article class="card pro-plan"><span class="badge">محاضرة واحدة</span><h3>اشتراك محاضرة</h3>
+        <p>محتاج محاضرة بعينها قبل الامتحان؟ فعّلها لوحدها من غير ما تشتري الكورس كله.</p>
+        <div class="foot"><button class="btn btn-ghost btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح المحاضرات</button></div></article>
+      <article class="card pro-plan pro-plan-hot"><span class="badge">الأكثر اختيارًا</span><h3>باقة محاضرات</h3>
+        <p>مجموعة محاضرات مترابطة بسعر أوفر من شراء كل محاضرة لوحدها، مع ملفاتها وكويزاتها.</p>
+        <div class="foot"><button class="btn btn-gold btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">شوف الباقات</button></div></article>
+      <article class="card pro-plan"><span class="badge teal">القيمة الكاملة</span><h3>الكورس كامل</h3>
+        <p>كل المحاضرات والملفات والكويزات والامتحانات، وتقدمك محفوظ ومتزامن على كل أجهزتك.</p>
+        <div class="foot"><button class="btn btn-emerald btn-sm" data-action="nav" data-nav="courses" data-hash="#/courses">تصفح الكورسات</button></div></article>
+    </div>
+    <p class="sub" style="margin-top:14px">الدفع إنستا باي أو فودافون كاش، أو فعّل بكود اشتراك — والتفعيل بيوصلك على حسابك مباشرة.</p>
+  </section>
+  <section class="section pro-faq">
+    <h2>أسئلة <span class="accent">شائعة</span></h2>
+    <details><summary>المحاضرات بتشتغل فين؟</summary><p>جوه المنصة مباشرة، سواء كانت مرفوعة عليها أو برابط يوتيوب خاص أو جوجل درايف — من غير ما تخرج لتطبيق تاني.</p></details>
+    <details><summary>تقدمي بيتحفظ؟</summary><p>أيوه، تقدمك في المحاضرات ونتائج الكويزات محفوظة على حسابك ومتزامنة على كل أجهزتك.</p></details>
+    <details><summary>أفعّل اشتراكي إزاي؟</summary><p>بكود تفعيل من خانة التفعيل في الرئيسية، أو بالدفع إنستا باي / فودافون كاش من صفحة الكورس.</p></details>
+    <details><summary>أقدر أجرب قبل ما أشتري؟</summary><p>الكورسات المفتوحة متاحة مباشرة، وأي كورس مقفول تقدر تشوف محتواه وعناوين محاضراته قبل الاشتراك.</p></details>
+  </section>`;
+}
+
+function viewCourses() {
+  const q = catalogFilter.q.trim().toLowerCase();
+  let list = courses.filter((c) =>
+    (!q || (c.title + " " + (c.description || "") + " " + (c.badge || "")).toLowerCase().includes(q)) &&
+    (catalogFilter.mode === "all" ||
+      (catalogFilter.mode === "mine" && enrollments.has(c.id)) ||
+      (catalogFilter.mode === "open" && c.accessType === "open") ||
+      (catalogFilter.mode === "locked" && c.accessType !== "open" && !enrollments.has(c.id))));
+  return `
+  <section class="section" style="margin-top:26px">
+    <h2>📚 كل <span class="accent">الكورسات</span></h2>
+    <p class="sub">ابحث وفلتر، وفعّل كورسك بكود الاشتراك.</p>
+    <div class="toolbar">
+      <div class="grow"><input id="catalog-search" class="searchbox" placeholder="🔍 ابحث عن كورس..."
+        value="${esc(catalogFilter.q)}"></div>
+      <button class="btn btn-gold" data-action="redeem" data-id="">🔑 تفعيل بكود</button>
+    </div>
+    <div class="tabs">
+      ${[["all", "الكل"], ["mine", "كورساتي المفعّلة"], ["open", "المفتوحة"], ["locked", "بكود تفعيل"]]
+        .map(([m, label]) => `<button data-action="catalog-filter" data-mode="${m}"
+          class="${catalogFilter.mode === m ? "active" : ""}">${label}</button>`).join("")}
+    </div>
+    ${list.length ? `<div class="cards">${list.map(courseCard).join("")}</div>`
+      : `<div class="empty"><span class="big">🔍</span>لا توجد كورسات مطابقة.</div>`}
+  </section>`;
+}
+
+async function viewDashboard() {
+  const myCourses = courses.filter((c) => enrollments.has(c.id) || isAdmin);
+  const continueRows = [...progress.values()]
+    .filter((p) => !p.completed && p.positionSeconds > 5)
+    .sort((a, b) => tsMs(b.updatedAt) - tsMs(a.updatedAt)).slice(0, 5);
+  const lectureTitle = new Map();
+  for (const c of myCourses) {
+    const content = await loadCourseContent(c.id).catch(() => ({ lectures: [] }));
+    for (const l of content.lectures) lectureTitle.set(l.id, { lecture: l, course: c });
+  }
+  const doneCount = [...progress.values()].filter((p) => p.completed).length;
+  const avgQuiz = attempts.length
+    ? Math.round(attempts.reduce((s, a) => s + (a.percent || 0), 0) / attempts.length) : 0;
+  return `
+  <section class="section" style="margin-top:26px">
+    <h2>🎓 أهلاً، <span class="accent">${esc(profile?.name || user.email)}</span></h2>
+    <p class="sub">${esc(user.email)}${profile?.acuId ? ` • الرقم الجامعي: ${esc(profile.acuId)}` : ""}
+      ${isAdmin ? " • 👑 أدمن المنصة" : ""}</p>
+    <p style="margin:6px 0 14px">${pushButton()}</p>
+    ${isAdmin
+      ? `<div class="stats" style="justify-content:flex-start">
+          <div class="stat"><b>${courses.length}</b><span>كورس في المنصة</span></div>
+          <div class="stat"><b>👑</b><span>أدمن المنصة — هذه الكورسات كورساتك، لا "مفعّلة عندك"</span></div>
+        </div>
+        <p class="sub">أنت الأدمن: افتح أي كورس أو محاضرة أو كويز للمعاينة في أي وقت،
+          ومعاينتك لا تُحفظ كتقدم ولا تظهر في ترتيب المتفوقين.</p>`
+      : `<div class="stats" style="justify-content:flex-start">
+          <div class="stat"><b>${myCourses.length}</b><span>كورس مفعّل</span></div>
+          <div class="stat"><b>${doneCount}</b><span>محاضرة مكتملة</span></div>
+          <div class="stat"><b>${attempts.length}</b><span>محاولة كويز</span></div>
+          <div class="stat"><b>${avgQuiz}%</b><span>متوسط درجاتك</span></div>
+        </div>`}
+  </section>
+  ${continueRows.length ? `
+  <section class="section">
+    <h2>▶️ أكمل <span class="accent">من حيث توقفت</span></h2>
+    <div class="list" style="margin-top:14px">
+      ${continueRows.map((p) => {
+        const hit = lectureTitle.get(p.lectureId);
+        if (!hit) return "";
+        return `<div class="row"><div class="ic">🎬</div>
+          <div class="meta"><b>${esc(hit.lecture.title)}</b>
+            <span>${esc(hit.course.title)} • توقفت عند ${fmtClock(p.positionSeconds)} • ${p.percent || 0}%</span>
+            <div class="progressbar"><i style="width:${p.percent || 0}%"></i></div></div>
+          <button class="btn btn-gold btn-sm" data-action="play-lecture"
+            data-course="${hit.course.id}" data-id="${hit.lecture.id}">▶️ استكمال</button></div>`;
+      }).join("")}
+    </div>
+  </section>` : ""}
+  <section class="section">
+    <h2>📚 كورساتي</h2>
+    ${myCourses.length ? `<div class="cards" style="margin-top:14px">${myCourses.map((c) => {
+        const content = contentCache.get(c.id);
+        const pct = courseProgressPct(c.id, content?.lectures);
+        return `<article class="card">
+          <span class="badge">${esc(c.badge || "PH Academy")}</span>
+          <h3>${esc(c.title)}</h3><p>${esc(c.description || "")}</p>
+          <div class="progressbar"><i style="width:${pct}%"></i></div>
+          <p style="margin-top:6px">إنجاز المحاضرات: ${pct}%</p>
+          <div class="foot"><button class="btn btn-gold btn-sm" data-action="open-course"
+            data-id="${c.id}">دخول الكورس ←</button></div></article>`;
+      }).join("")}</div>`
+      : `<div class="empty"><span class="big">🎓</span>لسه ما فعّلتش أي كورس.
+         <br><button class="btn btn-gold" data-action="redeem" data-id="" style="margin-top:12px">🔑 تفعيل بكود</button></div>`}
+  </section>
+  <section class="section">
+    <h2>⚡ نتائج <span class="accent">الكويزات</span></h2>
+    ${attempts.length ? `<div class="panel tablewrap" style="margin-top:14px"><table>
+      <tr><th>الكويز</th><th>الدرجة</th><th>النسبة</th><th>التاريخ</th></tr>
+      ${attempts.slice(0, 50).map((a) => `<tr><td>${esc(a.quizTitle || "كويز")}</td>
+        <td>${a.score} / ${a.total}</td><td>${a.percent}%</td><td>${fmtDate(a.createdAt)}</td></tr>`).join("")}
+      </table></div>`
+      : `<div class="empty"><span class="big">⚡</span>لم تحل أي كويز بعد.</div>`}
+  </section>`;
+}
+
+async function viewCourse(courseId) {
+  const course = courseById(courseId);
+  if (!course) return `<div class="empty"><span class="big">📚</span>الكورس غير موجود.
+    <br><a href="#/courses">عودة للكورسات</a></div>`;
+  const access = hasAccess(course);
+  let content = { lectures: [], files: [], quizzes: [] };
+  if (access) {
+    if (isAdmin) await ensureAdminEnrollment(course.id);
+    if (course.accessType === "open" && !enrollments.has(course.id) && !isAdmin) {
+      await enrollOpenCourse(course).catch(() => {});
+    }
+    content = await loadCourseContent(course.id).catch(() => content);
+  } else {
+    // Locked course = preview mode: show ALL content titles (lectures,
+    // files, quizzes) with locks so the student can see what's inside,
+    // but nothing opens until he subscribes.
+    content = await loadCourseContent(course.id).catch(() => content);
+  }
+  const pct = courseProgressPct(course.id, content.lectures);
+  const packages = await queryDocs("packages",
+    [fb.api.fs.where("courseId", "==", course.id)]).catch(() => []);
+  const tabBtn = (id, label) => `<button data-action="course-tab" data-tab="${id}"
+    class="${courseTab === id ? "active" : ""}">${label}</button>`;
+  const packagesHtml = packages.length && !access ? `<div class="panel" style="margin-bottom:18px">
+    <h3 style="margin-bottom:10px">📦 باقات المحاضرات — اشترك في اللي يناسبك</h3>
+    ${packages.map((p) => {
+      const owned = (p.lectureIds || []).every((id) => lectureEnrollments.has(id));
+      return `<div class="row"><div class="ic">📦</div>
+        <div class="meta"><b>${esc(p.title)}</b>
+          <span>${(p.lectureIds || []).length} محاضرة • ${p.price || 0} جنيه
+          ${owned ? " • ✅ مفعّلة عندك" : ""}</span></div>
+        ${owned ? "" : `<button class="btn btn-emerald btn-sm" data-action="pay-subscribe"
+          data-kind="package" data-id="${p.id}" data-course="${course.id}">
+          💳 اشترك — ${p.price || 0} جنيه</button>`}
+      </div>`;}).join("")}</div>` : "";
+  let body = "";
+  if (!access && courseTab !== "lectures") {
+    body = `<div class="empty"><span class="big">🔒</span>
+      هذا الكورس مغلق — فعّله بكود الاشتراك أو اشترك بالدفع ليُفتح على حسابك.
+      <br><button class="btn btn-gold" data-action="redeem" data-id="${course.id}"
+        style="margin-top:14px">🔑 تفعيل بكود</button>
+      <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
+        data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك بالدفع${course.price ? ` — ${course.price} جنيه` : ""}</button></div>`;
+  } else if (courseTab === "lectures") {
+    body = content.lectures.length ? `<div class="list">${content.lectures.map((l) => {
+      const p = progress.get(l.id);
+      const ok = hasLectureAccess(l, course);
+      const chapterOk = l.chapter && chapterEnrollments.has(`${course.id}::${l.chapter}`);
+      return `<div class="row"><div class="ic">🎬</div>
+        <div class="meta"><b>${esc(l.title)}</b>
+          <span>${l.youtubeId ? "▶️ يوتيوب • " : (l.driveId||l.driveUrl) ? "📁 درايف • " : ""}${esc(l.chapter || "")}${l.duration ? ` • ⏱️ ${esc(l.duration)}` : ""}
+          ${p?.completed ? " • ✅ مكتملة" : p ? ` • تقدمك ${p.percent || 0}%` : ""}
+          ${ok ? "" : " • 🔒"}</span>
+          ${p ? `<div class="progressbar"><i style="width:${p.percent || 0}%"></i></div>` : ""}</div>
+        ${ok
+          ? `<button class="btn btn-gold btn-sm" data-action="play-lecture"
+              data-course="${course.id}" data-id="${l.id}">▶️ مشاهدة</button>`
+          : `<button class="btn btn-emerald btn-sm" data-action="pay-subscribe" data-kind="lecture"
+              data-id="${l.id}" data-course="${course.id}">💳 اشترك في المحاضرة${l.price ? ` — ${l.price} جنيه` : ""}</button>
+             ${l.chapter && !chapterOk ? `<button class="btn btn-ghost btn-sm" data-action="pay-subscribe"
+              data-kind="chapter" data-id="${esc(l.chapter)}" data-course="${course.id}">💳 اشترك في ${esc(l.chapter)}</button>` : ""}`}
+        <button class="btn btn-ghost btn-sm" data-action="lecture-questions"
+          data-course="${course.id}" data-id="${l.id}">💬 أسئلة</button></div>`;
+    }).join("")}</div>`
+      : `<div class="empty"><span class="big">🎬</span>لا توجد محاضرات منشورة بعد في هذا الكورس.</div>`;
+  } else if (courseTab === "files") {
+    if (!access) {
+      body = `<div class="empty"><span class="big">🔒</span>
+        ملفات الكورس مقفولة في المعاينة — اشترك عشان تفتحها.
+        <br><button class="btn btn-gold" data-action="redeem" data-id="${course.id}"
+          style="margin-top:14px">🔑 تفعيل بكود</button>
+        <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
+          data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك</button></div>`;
+    } else body = content.files.length ? `<div class="list">${content.files.map((f) => `
+      <div class="row"><div class="ic">📁</div>
+        <div class="meta"><b>${esc(f.title)}</b>
+          <span>${esc(f.category || "")}${f.fileName ? ` • ${esc(f.fileName)}` : ""} ${fmtSize(f.sizeBytes)}</span></div>
+        <button class="btn btn-emerald btn-sm" data-action="open-file"
+          data-course="${course.id}" data-id="${f.id}">فتح الملف</button></div>`).join("")}</div>`
+      : `<div class="empty"><span class="big">📁</span>لا توجد ملفات منشورة بعد في هذا الكورس.</div>`;
+  } else {
+    if (!access) {
+      body = `<div class="empty"><span class="big">🔒</span>
+        كويزات الكورس مقفولة في المعاينة — اشترك عشان تحلها.
+        <br><button class="btn btn-gold" data-action="redeem" data-id="${course.id}"
+          style="margin-top:14px">🔑 تفعيل بكود</button>
+        <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
+          data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك</button></div>`;
+    } else body = content.quizzes.length ? `<div class="list">${content.quizzes.map((q) => {
+      const mine = attempts.filter((a) => a.quizId === q.id);
+      const best = mine.length ? Math.max(...mine.map((a) => a.percent || 0)) : null;
+      const maxAttempts = q.maxAttempts ?? 0;
+      const exhausted = !isAdmin && maxAttempts > 0 && mine.length >= maxAttempts;
+      return `<div class="row"><div class="ic">⚡</div>
+        <div class="meta"><b>${esc(q.title)} ${q.isFinal ? `<span class="badge">🏆 امتحان نهائي</span>` : ""}</b>
+          <span>${(q.questions || []).length} سؤال${q.duration ? ` • ⏱️ ${q.duration} دقيقة` : ""}
+          ${best !== null ? ` • أفضل نتيجة: ${best}%` : ""}
+          ${maxAttempts > 0 ? ` • محاولاتك: ${mine.length}/${maxAttempts}` : ""}</span></div>
+        ${exhausted
+          ? `<span class="badge lock">⛔ استنفدت المحاولات</span>`
+          : `<button class="btn btn-gold btn-sm" data-action="open-quiz"
+          data-course="${course.id}" data-id="${q.id}">ابدأ الكويز</button>`}</div>`;
+    }).join("")}</div>`
+      : `<div class="empty"><span class="big">⚡</span>لا توجد كويزات منشورة بعد في هذا الكورس.</div>`;
+  }
+  return `
+  <section class="section" style="margin-top:26px">
+    <a href="#/courses">← كل الكورسات</a>
+    <div style="margin-top:12px">
+      <span class="badge">${esc(course.badge || "PH Academy")}</span>
+      ${course.accessType === "open" ? `<span class="badge open">مفتوح للجميع</span>`
+        : access ? `<span class="badge teal">✅ مفعّل على حسابك</span>`
+        : `<span class="badge lock">🔒 بكود تفعيل</span>`}
+    </div>
+    <h2 style="margin-top:10px">${esc(course.title)}</h2>
+    <p class="sub">${esc(course.description || "")}</p>
+    ${access ? `<div class="panel" style="margin-bottom:18px">
+      <b>تقدمك في الكورس: ${pct}%</b>
+      <div class="progressbar"><i style="width:${pct}%"></i></div>
+      <p style="color:var(--muted);margin-top:8px">${content.lectures.length} محاضرة •
+        ${content.files.length} ملف • ${content.quizzes.length} كويز</p></div>
+    <div class="tabs">${tabBtn("lectures", "🎬 المحاضرات")}${tabBtn("files", "📁 الملفات")}${tabBtn("quizzes", "⚡ الكويزات")}</div>`
+    : `<div class="panel" style="margin-bottom:18px">
+      <b>👁️ معاينة الكورس</b>
+      <p style="color:var(--muted);margin-top:8px;line-height:1.9">
+        دي معاينة بس — شوف محتوى الكورس، وكل حاجة مقفولة 🔒 لحد ما تشترك.</p>
+      <p style="margin-top:8px">${content.lectures.length} محاضرة • الملفات والكويزات تظهر بعد الاشتراك</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn btn-gold" data-action="redeem" data-id="${course.id}">🔑 تفعيل بكود</button>
+        <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
+          data-id="${course.id}" data-course="${course.id}">💳 اشترك${course.price ? ` — ${course.price} جنيه` : ""}</button>
+      </div></div>
+    <div class="tabs">${tabBtn("lectures", "🎬 المحاضرات")}${tabBtn("files", "📁 الملفات")}${tabBtn("quizzes", "⚡ الكويزات")}</div>`}
+    ${packagesHtml}
+    ${body}
+  </section>`;
+}
+
+async function viewLeaderboard() {
+  await loadLeaderboard().catch(() => {});
+  const { points } = calcPoints();
+  const myRank = leaderboardRows.findIndex((r) => r.uid === user.uid) + 1;
+  const medals = ["🥇", "🥈", "🥉"];
+  return `
+  <section class="section" style="margin-top:26px">
+    <h2>🏆 ترتيب <span class="accent">المتفوقين</span></h2>
+    <p class="sub">النقاط: 10 نقاط لكل محاضرة مكتملة + أفضل نسبة في كل كويز.
+      نقاطك: <b style="color:var(--gold2)">${points}</b>
+      ${myRank ? `• ترتيبك: <b style="color:var(--gold2)">#${myRank}</b>` : ""}</p>
+    ${leaderboardRows.length ? `<div class="list">${leaderboardRows.map((r, i) => `
+      <div class="row" ${r.uid === user.uid ? 'style="border-color:var(--gold)"' : ""}>
+        <div class="ic">${medals[i] || `#${i + 1}`}</div>
+        <div class="meta"><b>${esc(r.displayName || "طالب")}${r.uid === user.uid ? " (أنت)" : ""}</b>
+          <span>${r.completed || 0} محاضرة مكتملة</span></div>
+        <b style="color:var(--gold2);font-size:1.2rem">${r.points || 0} نقطة</b>
+      </div>`).join("")}</div>`
+      : `<div class="empty"><span class="big">🏆</span>لا يوجد متفوقون بعد — أكمل محاضرة أو حل كويز لتكون الأول.</div>`}
+  </section>`;
+}
+
+function viewNotifications() {
+  return `
+  <section class="section" style="margin-top:26px">
+    <h2>🔔 <span class="accent">الإشعارات</span></h2>
+    <p class="sub">إعلانات المنصة وكورساتك المفعّلة.</p>
+    ${notifications.length ? `<div class="list">${notifications.map((n) => `
+      <div class="row"><div class="ic">🔔</div>
+        <div class="meta"><b>${esc(n.title || "إشعار")}</b>
+          <span>${esc(n.body || "")}<br>${fmtDate(n.createdAt)}
+          ${n.courseId && courseById(n.courseId) ? `• ${esc(courseById(n.courseId).title)}` : "• كل الطلاب"}</span></div>
+      </div>`).join("")}</div>`
+      : `<div class="empty"><span class="big">🔔</span>لا توجد إشعارات بعد.</div>`}
+  </section>`;
+}
+
+/* ---------------- admin ---------------- */
+const courseOptions = (selected = "") => courses.map((c) =>
+  `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>${esc(c.title)}</option>`).join("");
+
+async function loadPlatformCounts() {
+  try {
+    const { collection, query, where, getCountFromServer } = fb.api.fs;
+    const count = async (name, ...c) =>
+      (await getCountFromServer(query(collection(fb.db, name), ...c))).data().count;
+    platformCounts = {
+      students: await count("users"),
+      courses: await count("courses"),
+      activeEnrollments: await count("enrollments", where("status", "==", "active")),
+      completedLectures: await count("progress", where("completed", "==", true)),
+      quizAttempts: await count("quizAttempts"),
+      codes: await count("activationCodes"),
+    };
+  } catch { platformCounts = null; }
+}
+
+async function loadStudentsPage(reset = false) {
+  const { where, orderBy, limit, startAfter } = fb.api.fs;
+  if (reset) studentsPage = { rows: [], cursor: null, exhausted: false, search: studentsPage.search };
+  let users;
+  const q = studentsPage.search.trim().toLowerCase();
+  if (q) {
+    const byField = async (field) => queryDocs("users",
+      [where(field, ">=", q), where(field, "<", q + "\uf8ff"),
+       orderBy(field), limit(PAGE.adminStudents)]).catch(() => []);
+    const found = new Map();
+    for (const field of ["emailLower", "acuIdLower", "nameLower"]) {
+      for (const u of await byField(field)) found.set(u.id, u);
+    }
+    users = [...found.values()];
+    studentsPage.exhausted = true;
+  } else {
+    const constraints = [orderBy("createdAt", "desc"), limit(PAGE.adminStudents)];
+    if (studentsPage.cursor) constraints.splice(1, 0, startAfter(studentsPage.cursor));
+    users = await queryDocs("users", constraints);
+    studentsPage.cursor = users.length ? users[users.length - 1]._snap : studentsPage.cursor;
+    studentsPage.exhausted = users.length < PAGE.adminStudents;
+  }
+  // The admin is not a student and must not appear in the students list.
+  users = users.filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase());
+  const uids = users.map((u) => u.id);
+  const [enr, prog, att] = await Promise.all([
+    rowsForUids("enrollments", uids), rowsForUids("progress", uids),
+    rowsForUids("quizAttempts", uids),
+  ]);
+  const group = (rows) => { const m = new Map();
+    for (const r of rows) { if (!m.has(r.uid)) m.set(r.uid, []); m.get(r.uid).push(r); } return m; };
+  const enrM = group(enr), progM = group(prog), attM = group(att);
+  const rows = users.map((u) => ({
+    ...u,
+    enrolled: (enrM.get(u.id) || []).filter((e) => e.status === "active"),
+    completed: (progM.get(u.id) || []).filter((p) => p.completed).length,
+    attempts: attM.get(u.id) || [],
+  }));
+  const known = new Set(studentsPage.rows.map((r) => r.id));
+  studentsPage.rows = reset || q ? rows
+    : [...studentsPage.rows, ...rows.filter((r) => !known.has(r.id))];
+}
+
+function adminShell(body) {
+  const tab = (id, label) => `<button data-action="admin-tab" data-tab="${id}"
+    class="${adminTab === id ? "active" : ""}">${label}</button>`;
+  // Moderators see only students / questions / payments (view + answer).
+  const modTabs = `${tab("students", "🎓 الطلاب")}${tab("questions", "💬 أسئلة الطلاب")}${tab("payments", "💳 طلبات الدفع")}`;
+  const allTabs = `${tab("stats", "📊 إحصائيات")}${tab("courses", "📚 الكورسات")}
+      ${tab("lectures", "🎬 رفع محاضرة")}${tab("files", "📁 رفع ملف")}
+      ${tab("quizzes", "⚡ كويز جديد")}${tab("codes", "🎟️ أكواد التفعيل")}
+      ${tab("packages", "📦 باقات المحاضرات")}${modTabs}${tab("notifications", "🔔 إشعار جديد")}
+      ${tab("content", "🗂️ إدارة المحتوى")}`;
+  return `
+  <section class="section" style="margin-top:26px">
+    <h2>${isAdmin ? "👑 لوحة" : "🛡️ لوحة"} <span class="accent">${isAdmin ? "الأدمن" : "الإشراف"}</span></h2>
+    <p class="sub">${isAdmin
+      ? "تحكم كامل: كورسات، رفع محاضرات وملفات داخل المنصة، كويزات، أكواد تفعيل، طلاب وإشعارات."
+      : "صلاحياتك كمشرّف: الرد على أسئلة الطلاب، وعرض الطلاب وطلبات الدفع (بدون تعديل أو موافقة)."}</p>
+    <p style="margin:6px 0 14px">${pushButton()}</p>
+    ${isAdmin && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ${MEDIA_SETUP_MSG}
+      إنشاء الكورسات والكويزات والأكواد شغال دلوقتي عادي.</div>` : ""}
+    <div class="tabs">
+      ${isAdmin ? allTabs : modTabs}
+    </div>
+    ${body}
+  </section>`;
+}
+
+async function viewAdmin() {
+  if (!isAdmin && !isModerator) {
+    return `<div class="empty"><span class="big">👑</span>
+      لوحة الأدمن تظهر فقط لحساب الأدمن بعد تأكيد الإيميل.
+      ${user?.email === ADMIN_EMAIL && !user.emailVerified
+        ? `<br>أكّد بريدك من رابط التأكيد ثم سجّل خروج ودخول.
+           <br><button class="btn btn-gold" data-action="resend-verify" style="margin-top:12px">إعادة إرسال رابط التأكيد</button>`
+        : ""}</div>`;
+  }
+  // Moderators are limited to students / questions / payments.
+  if (isModerator && !["students", "questions", "payments"].includes(adminTab)) adminTab = "questions";
+  if (adminTab === "stats") {
+    if (!platformCounts) await loadPlatformCounts();
+    const c = platformCounts || {};
+    return adminShell(`
+      <div class="stats" style="justify-content:flex-start">
+        <div class="stat"><b>${c.students ?? "—"}</b><span>طالب مسجل</span></div>
+        <div class="stat"><b>${c.courses ?? courses.length}</b><span>كورس</span></div>
+        <div class="stat"><b>${c.activeEnrollments ?? "—"}</b><span>اشتراك مفعّل</span></div>
+        <div class="stat"><b>${c.completedLectures ?? "—"}</b><span>محاضرة مكتملة</span></div>
+        <div class="stat"><b>${c.quizAttempts ?? "—"}</b><span>محاولة كويز</span></div>
+        <div class="stat"><b>${c.codes ?? "—"}</b><span>كود تفعيل</span></div>
+      </div>
+      <div class="panel" style="margin-top:18px;line-height:2">
+        <b style="color:var(--gold2)">ابدأ من هنا:</b>
+        أنشئ كورس من تبويب «الكورسات»، ولّد أكواد تفعيل للطلاب،
+        وارفع المحاضرات والملفات مباشرة من تبويبات الرفع — كل حاجة جوه المنصة.</div>`);
+  }
+  if (adminTab === "courses") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:16px">📚 إنشاء كورس جديد</h3>
+        <form id="admin-course-form">
+          <div class="grid2">
+            <div class="field"><label>عنوان الكورس</label>
+              <input id="ac-title" required placeholder="مثال: Analytical Chemistry — Level 1"></div>
+            <div class="field"><label>شارة / تصنيف</label>
+              <input id="ac-badge" placeholder="مثال: Level 1-ACU"></div>
+          </div>
+          <div class="field"><label>وصف الكورس</label>
+            <textarea id="ac-desc" rows="3" placeholder="محتوى الكورس وما سيتعلمه الطالب"></textarea></div>
+          <div class="grid2">
+            <div class="field"><label>نوع الوصول</label>
+              <select id="ac-access">
+                <option value="locked">🔒 بكود تفعيل (مدفوع)</option>
+                <option value="open">🌐 مفتوح لكل الطلاب</option>
+              </select></div>
+            <div class="field"><label>الحالة</label>
+              <select id="ac-published">
+                <option value="true">منشور — يظهر للطلاب</option>
+                <option value="false">مسودة — مخفي</option>
+              </select></div>
+            <div class="field"><label>سعر الكورس كاملاً (جنيه — 0 = مجاني)</label>
+              <input id="ac-price" type="number" value="0" min="0"></div>
+          </div>
+          <div class="field"><label>🖼️ صورة غلاف الكورس (اختيارية — لو سبتها فاضية يظهر اللوجو)</label>
+            <input id="ac-cover" type="file" accept="image/*"></div>
+          <button class="btn btn-gold" type="submit">إنشاء الكورس</button>
+        </form>
+      </div>
+      <div class="list" style="margin-top:18px">
+        ${courses.map((c) => `<div class="row"><div class="ic">📚</div>
+          <div class="meta"><b>${esc(c.title)}</b>
+            <span>${esc(c.badge || "")} • ${c.accessType === "open" ? "مفتوح" : "بكود تفعيل"}
+            • ${c.published ? "منشور" : "مسودة"}</span></div>
+          <button class="btn btn-gold btn-sm" data-action="manage-course" data-id="${c.id}">⚙️ إدارة الكورس</button>
+          <button class="btn btn-ghost btn-sm" data-action="open-course" data-id="${c.id}">فتح</button>
+          <button class="btn btn-danger btn-sm" data-action="delete-course" data-id="${c.id}">حذف</button>
+        </div>`).join("") || `<div class="empty">لا توجد كورسات بعد.</div>`}
+      </div>`);
+  }
+  if (adminTab === "lectures") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:8px">🎬 رفع محاضرة مباشرة داخل المنصة</h3>
+        <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
+          اختر ملف المحاضرة من جهازك وسيُرفع مباشرة ويُشغَّل داخل المنصة
+          بسرعات 0.5x–2x. لاختيار الجودة ارفع نسخاً إضافية (720p/360p) —
+          بدونها تعمل الجودة الأصلية.</p>
+        <form id="admin-lecture-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="al-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>عنوان المحاضرة</label>
+              <input id="al-title" required placeholder="مثال: Lecture 1 — Introduction"></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>الفصل / الشابتر</label>
+              <input id="al-chapter" placeholder="مثال: Chapter 1"></div>
+            <div class="field"><label>المدة (نص للعرض)</label>
+              <input id="al-duration" placeholder="مثال: 45 دقيقة"></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>سعر هذه المحاضرة منفردة (جنيه — 0 = بدون اشتراك منفرد)</label>
+              <input id="al-price" type="number" value="0" min="0"></div>
+            <div class="field"><label>سعر الفصل كاملاً (جنيه — 0 = بدون اشتراك بالفصل)</label>
+              <input id="al-chapter-price" type="number" value="0" min="0"></div>
+          </div>
+          <div class="field"><label>وصف المحاضرة</label>
+            <textarea id="al-desc" rows="2"></textarea></div>
+          <div class="field"><label>مصدر الفيديو</label>
+            <select id="al-source">
+              <option value="upload">📤 رفع فيديو للمنصة (تخزين المنصة)</option>
+              <option value="youtube">▶️ رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
+              <option value="drive">📁 رابط جوجل درايف — يشتغل جوه المنصة من غير هوستنج</option>
+            </select></div>
+          <div class="field" id="al-youtube-wrap" style="display:none"><label>رابط فيديو يوتيوب (غير مدرج)</label>
+            <input id="al-youtube" type="url" placeholder="مثال: https://youtu.be/xxxxxxxxxxx" style="direction:ltr;text-align:left"></div>
+          <div class="field" id="al-drive-wrap" style="display:none"><label>رابط محاضرة جوجل درايف</label>
+            <input id="al-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+            <small style="color:var(--muted)">شارك الملف «أي شخص لديه الرابط» ليشتغل داخل المنصة.</small></div>
+          <div class="field"><label>ملف المحاضرة (فيديو/صوت) — الجودة الأصلية</label>
+            <input id="al-file" type="file" accept="video/*,audio/*" required></div>
+          <div class="grid2">
+            <div class="field"><label>نسخة 720p (اختياري)</label>
+              <input id="al-file-720" type="file" accept="video/*"></div>
+            <div class="field"><label>نسخة 360p (اختياري)</label>
+              <input id="al-file-360" type="file" accept="video/*"></div>
+          </div>
+          <div id="al-progress" class="hidden">
+            <b id="al-progress-label">⏳ جاري الرفع...</b>
+            <div class="uploadbar"><i id="al-progress-bar"></i></div>
+          </div>
+          <button class="btn btn-gold" type="submit" style="margin-top:14px">🎬 رفع ونشر المحاضرة</button>
+        </form>
+      </div>`);
+  }
+  if (adminTab === "files") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:8px">📁 رفع ملف مباشرة داخل المنصة</h3>
+        <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
+          ارفع الملف من جهازك وسيفتحه الطالب داخل المنصة بصيغته الأصلية كما رفعته بالضبط.</p>
+        <form id="admin-file-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="af-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>عنوان الملف</label>
+              <input id="af-title" required placeholder="مثال: ملخص الشابتر الأول"></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>التصنيف</label>
+              <select id="af-category">
+                <option>ملخص</option><option>محاضرة مكتوبة</option><option>أسئلة</option>
+                <option>جداول</option><option>أخرى</option>
+              </select></div>
+            <div class="field"><label>الملف</label>
+              <input id="af-file" type="file"></div>
+          </div>
+          <div class="field"><label>أو رابط جوجل درايف (بدل الرفع — الطالب يفتح الملف على درايف مباشرة)</label>
+            <input id="af-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left"></div>
+          <div class="field"><label>وصف</label><textarea id="af-desc" rows="2"></textarea></div>
+          <div class="field"><label>أو محتوى نصي بدل ملف (اختياري)</label>
+            <textarea id="af-rich" rows="4" placeholder="اكتب المحتوى هنا لو مفيش ملف"></textarea></div>
+          <div id="af-progress" class="hidden">
+            <b id="af-progress-label">⏳ جاري الرفع...</b>
+            <div class="uploadbar"><i id="af-progress-bar"></i></div>
+          </div>
+          <button class="btn btn-emerald" type="submit" style="margin-top:14px">📁 رفع ونشر الملف</button>
+        </form>
+      </div>`);
+  }
+  if (adminTab === "quizzes") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:16px">⚡ إنشاء كويز جديد</h3>
+        <form id="admin-quiz-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="aq-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>عنوان الكويز</label>
+              <input id="aq-title" required placeholder="مثال: Quiz 1 — Chapter 1"></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>المدة بالدقائق (0 = بدون مؤقت)</label>
+              <input id="aq-duration" type="number" value="15" min="0" max="600"></div>
+            <div class="field"><label>نسبة النجاح %</label>
+              <input id="aq-pass" type="number" value="60" min="1" max="100"></div>
+          </div>
+          <div class="field"><label>عدد المحاولات المسموحة لكل طالب (1 = محاولة واحدة فقط، 0 = غير محدود)</label>
+            <input id="aq-max-attempts" type="number" value="1" min="0" max="10"></div>
+          <div class="field"><label style="display:flex;gap:10px;align-items:center">
+            <input id="aq-final" type="checkbox" style="width:auto">
+            🏆 امتحان نهائي — محاولة واحدة فقط، والإجابات الصحيحة لا تظهر للطالب بعد التسليم</label></div>
+          <div class="field"><label>وصف الكويز</label><textarea id="aq-desc" rows="2"></textarea></div>
+          <div id="aq-questions"></div>
+          <button class="btn btn-ghost" type="button" data-action="quiz-add-q">➕ إضافة سؤال</button>
+          <button class="btn btn-gold" type="submit" style="margin-inline-start:10px">⚡ نشر الكويز</button>
+        </form>
+      </div>`);
+  }
+  if (adminTab === "codes") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:8px">🎟️ توليد أكواد تفعيل الكورسات</h3>
+        <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
+          الأكواد تُحفظ بصورة مشفرة (hash) وتظهر هنا مرة واحدة فقط — انسخها أو حمّلها فوراً.</p>
+        <form id="admin-codes-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="acd-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>عدد الأكواد (حتى 500)</label>
+              <input id="acd-count" type="number" value="10" min="1" max="500"></div>
+          </div>
+          <div class="grid2">
+            <div class="field"><label>مرات الاستخدام لكل كود</label>
+              <input id="acd-uses" type="number" value="1" min="1" max="1000"></div>
+            <div class="field"><label>الصلاحية بالأيام</label>
+              <input id="acd-days" type="number" value="365" min="1" max="3650"></div>
+          </div>
+          <button class="btn btn-gold" type="submit">🎟️ توليد الأكواد</button>
+        </form>
+        <textarea id="acd-output" class="codes hidden" readonly
+          placeholder="ستظهر الأكواد هنا مرة واحدة"></textarea>
+        <div id="acd-actions" class="hidden" style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn btn-emerald btn-sm" data-action="codes-copy">📋 نسخ الأكواد</button>
+          <button class="btn btn-ghost btn-sm" data-action="codes-download">📥 تحميل ملف نصي</button>
+        </div>
+      </div>`);
+  }
+  if (adminTab === "packages") {
+    const pkgs = await queryDocs("packages", []).catch(() => []);
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:8px">📦 إنشاء باقة محاضرات</h3>
+        <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
+          الباقة = مجموعة محاضرات من كورس واحد بسعر واحد. مثال: باقة "5 محاضرات"
+          أو باقة "محاضرة واحدة". الطالب يشترك في الباقة بالدفع (InstaPay / فودافون كاش)
+          أو بكود، وتتفعّل له المحاضرات اللي في الباقة بس.</p>
+        <form id="package-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="pk-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>اسم الباقة</label>
+              <input id="pk-title" required placeholder="مثال: باقة 5 محاضرات"></div>
+          </div>
+          <div class="field"><label>سعر الباقة (جنيه)</label>
+            <input id="pk-price" type="number" value="0" min="0"></div>
+          <div class="field"><label>🖼️ صورة غلاف الباقة (اختيارية — خاصة بالباقة دي بس، ولو سبتها فاضية يظهر اللوجو)</label>
+            <input id="pk-cover" type="file" accept="image/*"></div>
+          <div class="field"><label>اختار المحاضرات اللي في الباقة</label>
+            <div id="pk-lectures" class="list" style="max-height:300px;overflow:auto">
+              <p style="color:var(--muted)">اختار الكورس الأول لعرض محاضراته.</p></div></div>
+          <button class="btn btn-gold" type="submit">إنشاء الباقة</button>
+        </form>
+      </div>
+      <div class="list" style="margin-top:18px">
+        ${pkgs.map((p) => `<div class="row"><div class="ic">📦</div>
+          <div class="meta"><b>${esc(p.title)}</b>
+            <span>${esc(courseById(p.courseId)?.title || "")} • ${(p.lectureIds || []).length} محاضرة
+            • ${p.price || 0} جنيه</span></div>
+          <button class="btn btn-danger btn-sm" data-action="delete-package" data-id="${p.id}">حذف</button>
+        </div>`).join("") || `<div class="empty">لا توجد باقات بعد.</div>`}
+      </div>`);
+  }
+  if (adminTab === "students") {
+    if (!studentsPage.rows.length && !studentsPage.search) {
+      await loadStudentsPage(true).catch(() => {});
+    }
+    return adminShell(`
+      <div class="toolbar">
+        <div class="grow"><input id="students-search" class="searchbox"
+          placeholder="🔍 ابحث بالاسم أو الإيميل أو الرقم الجامعي..."
+          value="${esc(studentsPage.search)}"></div>
+        <button class="btn btn-gold" data-action="students-search-btn">بحث</button>
+        <button class="btn btn-ghost" data-action="students-reset">عرض الكل</button>
+        ${isAdmin ? `<button class="btn btn-emerald" data-action="students-export">📥 تقرير Excel (CSV)</button>` : ""}
+      </div>
+      ${/* Cards instead of a wide table: on phones the table scrolled
+        sideways and the ID/phone/enroll button were cut off the screen. */""}
+      <div class="cards">
+        ${studentsPage.rows.map((s) => `<article class="card">
+          <h3>${esc(s.name || "—")} ${s.disabled ? (s.deletedAt ? `<span class="badge lock">⛔ محذوف</span>` : `<span class="badge lock">⏸️ موقوف</span>`)
+            : s.role === "admin" ? `<span class="badge">👑 أدمن</span>`
+            : s.role === "moderator" ? `<span class="badge teal">🛡️ مشرف</span>` : ""}</h3>
+          <p>📧 ${esc(s.email || "—")}<br>
+            🆔 الرقم الجامعي: <b style="color:var(--gold2)">${esc(s.acuId || "—")}</b><br>
+            📱 الهاتف: ${esc(s.phone || "—")}<br>
+            📅 تاريخ التسجيل: ${fmtDate(s.createdAt)}</p>
+          <p>📚 الكورسات المفعّلة: <b style="color:var(--gold2)">${s.enrolled.map((e) => esc(courseById(e.courseId)?.title || e.courseId)).join("، ") || "—"}</b><br>
+            🎬 محاضرات مكتملة: ${s.completed}<br>
+            ⚡ الكويزات: ${s.attempts.length
+              ? s.attempts.slice(0, 5).map((a) =>
+                  `${esc(a.quizTitle || "كويز")}: ${a.score}/${a.total} (${a.percent}%)`).join("، ")
+              : "—"}</p>
+          ${isAdmin ? `<div class="foot">
+            <button class="btn btn-gold" data-action="admin-enroll"
+              data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">🎓 تفعيل كورس لهذا الطالب</button>
+            <button class="btn btn-emerald" data-action="student-progress"
+              data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">📊 متابعة كاملة</button>
+            <button class="btn btn-ghost" data-action="student-exams"
+              data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">📝 امتحاناته وإجاباته</button>
+          </div>
+          <div class="foot" style="margin-top:8px">
+            ${s.disabled
+              ? (isOwner ? `<button class="btn btn-emerald btn-sm" data-action="restore-user" data-uid="${esc(s.id)}">✅ إعادة تفعيل الحساب</button>` : "")
+              : `${isOwner ? `${s.role !== "admin" ? `<button class="btn btn-gold btn-sm" data-action="set-role" data-uid="${esc(s.id)}" data-role="admin">👑 اجعله أدمن</button>` : ""}
+                 ${s.role !== "moderator" ? `<button class="btn btn-emerald btn-sm" data-action="set-role" data-uid="${esc(s.id)}" data-role="moderator">🛡️ اجعله مشرف</button>` : ""}
+                 ${s.role !== "student" ? `<button class="btn btn-ghost btn-sm" data-action="set-role" data-uid="${esc(s.id)}" data-role="student">🎓 ارجعه طالب</button>` : ""}` : ""}
+                 ${(isOwner || s.role === "student") ? `<button class="btn btn-ghost btn-sm" data-action="suspend-user" data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">⏸️ تعطيل الحساب</button>
+                 <button class="btn btn-danger btn-sm" data-action="delete-user" data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">🗑️ حذف الحساب</button>` : ""}`}
+          </div>` : ""}
+        </article>`).join("")
+          || `<div class="empty"><span class="big">🎓</span>لا يوجد طلاب مطابقون.</div>`}
+      </div>
+      ${!studentsPage.exhausted
+        ? `<button class="btn btn-ghost" data-action="students-more" style="margin-top:14px">
+             تحميل المزيد من الطلاب</button>` : ""}`);
+  }
+  if (adminTab === "questions") {
+    const { orderBy, limit } = fb.api.fs;
+    const qs = await queryDocs("lectureQuestions",
+      [orderBy("createdAt", "desc"), limit(100)]).catch(() => []);
+    const pending = qs.filter((q) => q.status !== "answered");
+    const answered = qs.filter((q) => q.status === "answered");
+    const lectureTitle = (id) => {
+      for (const c of courses) {
+        const hit = contentCache.get(c.id)?.lectures?.find((l) => l.id === id);
+        if (hit) return hit.title;
+      }
+      return id;
+    };
+    const qCard = (q) => `<div class="qblock">
+      <h4>👤 ${ANON_LABEL} <span style="color:var(--muted);font-weight:400">• ${esc(lectureTitle(q.lectureId))} • ${fmtDate(q.createdAt)}</span></h4>
+      <p style="line-height:1.9">${esc(q.question)}</p>
+      ${q.status === "answered"
+        ? `<p style="color:var(--teal);line-height:1.9;margin-top:10px">👑 ردك: ${esc(q.answer || "")}</p>`
+        : `<form class="admin-answer-form" data-id="${q.id}" style="margin-top:12px">
+            <div class="field"><label>ردك (سيظهر للطلاب مع السؤال)</label>
+              <textarea class="aa-text" rows="2" required></textarea></div>
+            <button class="btn btn-gold btn-sm" type="submit">📩 نشر الرد — والسؤال يظهر للطلاب</button>
+          </form>`}
+    </div>`;
+    return adminShell(`
+      <div class="notice">💬 أسئلة الطلاب تظهر هنا بأسماء مجهولة (${ANON_LABEL} فقط).
+        السؤال لا يظهر لباقي الطلاب إلا بعد ردك عليه.</div>
+      <h3 style="margin:18px 0 10px">⏳ بانتظار ردك (${pending.length})</h3>
+      ${pending.map(qCard).join("") || `<div class="empty">لا توجد أسئلة بانتظار الرد.</div>`}
+      <h3 style="margin:18px 0 10px">✅ تم الرد عليها (${answered.length})</h3>
+      ${answered.slice(0, 20).map(qCard).join("")}`);
+  }
+  if (adminTab === "payments") {
+    const settings = await loadPaymentSettings();
+    const { orderBy, limit } = fb.api.fs;
+    const reqs = await queryDocs("paymentRequests",
+      [orderBy("createdAt", "desc"), limit(100)]).catch(() => []);
+    const pending = reqs.filter((r) => r.status === "pending");
+    const done = reqs.filter((r) => r.status !== "pending");
+    const methodLabel = (m) => m === "instapay" ? "📱 InstaPay" : "📞 فودافون كاش";
+    const rCard = (r) => `<div class="qblock">
+      <h4>${esc(r.studentName || r.studentEmail || "طالب")} <span style="color:var(--muted);font-weight:400">• ${fmtDate(r.createdAt)}</span></h4>
+      <p style="line-height:1.9">
+        <b>${esc(r.title || "")}</b> — ${r.kind === "course" ? "كورس كامل" : r.kind === "chapter" ? "فصل" : "محاضرة"}<br>
+        ${methodLabel(r.method)} • المبلغ: <b style="color:var(--gold2)">${r.amount} جنيه</b><br>
+        مرجع التحويل: <b style="direction:ltr;display:inline-block">${esc(r.reference || "")}</b><br>
+        رقم الموبايل اللي حوّل منه: <b style="direction:ltr;display:inline-block">${esc(r.senderPhone || "")}</b>
+        ${r.note ? `<br>ملاحظة: ${esc(r.note)}` : ""}<br>
+        ${r.proofImage ? (r.proofDriveUrl
+          ? `<a href="${esc(r.proofDriveUrl)}" target="_blank" rel="noopener">
+            <img src="${esc(r.proofImage)}" alt="سكرين شوت التحويل"
+              style="max-width:100%;border-radius:10px;margin-top:10px;border:1px solid var(--line)"></a>
+            <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — محفوظ على جوجل درايف، اضغط عليه لفتحه كاملاً</small><br>`
+          : `<a href="${r.proofImage}" target="_blank" rel="noopener">
+            <img src="${r.proofImage}" alt="سكرين شوت التحويل"
+              style="max-width:100%;border-radius:10px;margin-top:10px;border:1px solid var(--line)"></a>
+            <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — اضغط عليها للتكبير (بيتنقل لدرايف تلقائياً)</small><br>`) : "⚠️ لا توجد صورة تحويل مرفقة<br>"}
+        الحالة: ${r.status === "pending" ? "⏳ بانتظار مراجعتك" : r.status === "paid" ? "✅ تم التأكيد والتفعيل" : "❌ مرفوض"}</p>
+      ${r.status === "pending" && isAdmin ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn btn-gold btn-sm" data-action="payment-approve" data-id="${r.id}">
+          ✅ تأكيد وصول الفلوس وتفعيل الاشتراك</button>
+        <button class="btn btn-danger btn-sm" data-action="payment-reject" data-id="${r.id}">❌ رفض الطلب</button>
+      </div>` : r.status === "pending" ? `<p style="color:var(--muted);margin-top:10px">👁️ عرض فقط — الموافقة على الطلبات للأدمن.</p>` : ""}
+    </div>`;
+    return adminShell(`
+      ${isAdmin ? `<div class="panel">
+        <h3 style="margin-bottom:16px">💳 أرقام الدفع (تظهر للطلاب عند الاشتراك)</h3>
+        <form id="payment-settings-form">
+          <div class="grid2">
+            <div class="field"><label>رقم InstaPay</label>
+              <input id="ps-instapay" value="${esc(settings.instapay || "")}" placeholder="01xxxxxxxxx"></div>
+            <div class="field"><label>رقم فودافون كاش</label>
+              <input id="ps-vodafone" value="${esc(settings.vodafone || "")}" placeholder="01xxxxxxxxx"></div>
+          </div>
+          <button class="btn btn-gold" type="submit">حفظ أرقام الدفع</button>
+        </form>
+      </div>` : ""}
+      <h3 style="margin:18px 0 10px">⏳ طلبات بانتظار مراجعتك (${pending.length})</h3>
+      <p style="color:var(--muted);line-height:1.9">راجع التحويل بنفسك في تطبيق البنك/فودافون كاش،
+        وبعد التأكد من وصول الفلوس اضغط "تأكيد" فيتفعّل الاشتراك للطالب فوراً.</p>
+      ${pending.map(rCard).join("") || `<div class="empty">لا توجد طلبات بانتظار المراجعة.</div>`}
+      <h3 style="margin:18px 0 10px">📋 طلبات سابقة (${done.length})</h3>
+      ${done.slice(0, 20).map(rCard).join("")}`);
+  }
+  if (adminTab === "notifications") {
+    const { orderBy, limit } = fb.api.fs;
+    const bcs = await queryDocs("broadcasts", [orderBy("createdAt", "desc"), limit(5)]).catch(() => []);
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:16px">🔔 إرسال إشعار / إعلان</h3>
+        <form id="admin-notif-form">
+          <div class="field"><label>لمن؟</label>
+            <select id="an-course">
+              <option value="">كل الطلاب</option>${courseOptions()}
+            </select></div>
+          <div class="field"><label>عنوان الإشعار</label>
+            <input id="an-title" required placeholder="مثال: محاضرة جديدة نزلت 🎬"></div>
+          <div class="field"><label>نص الإشعار</label>
+            <textarea id="an-body" rows="3" required></textarea></div>
+          <label class="check" style="margin:4px 0 12px"><input type="checkbox" id="an-push" checked>
+            📱 ابعت كمان كإشعار موبايل لكل الطلاب اللي فعّلوا الإشعارات (بيوصل خلال 10 دقايق)</label>
+          <button class="btn btn-gold" type="submit">🔔 نشر الإشعار</button>
+        </form>
+      </div>
+      ${bcs.length ? `<div class="panel" style="margin-top:18px">
+        <h3 style="margin-bottom:12px">📱 إشعارات الموبايل الأخيرة</h3>
+        <div class="list">
+          ${bcs.map((b) => `<div class="row"><div class="ic">📱</div>
+            <div class="meta"><b>${esc(b.title || "")}</b>
+              <span>${esc(b.body || "")}<br>${fmtDate(b.createdAt)} — ${b.sentAt
+                ? `✅ وصل لـ ${b.sentCount || 0} جهاز`
+                : "⏳ بيتبعت خلال 10 دقايق"}</span></div>
+          </div>`).join("")}
+        </div></div>` : ""}
+      <div class="list" style="margin-top:18px">
+        ${notifications.map((n) => `<div class="row"><div class="ic">🔔</div>
+          <div class="meta"><b>${esc(n.title || "")}</b>
+            <span>${esc(n.body || "")}<br>${fmtDate(n.createdAt)}</span></div>
+          <button class="btn btn-danger btn-sm" data-action="delete-notif" data-id="${n.id}">حذف</button>
+        </div>`).join("")}
+      </div>`);
+  }
+  if (adminTab === "content") {
+    const blocks = [];
+    for (const c of courses) {
+      const content = await loadCourseContent(c.id).catch(() =>
+        ({ lectures: [], files: [], quizzes: [] }));
+      const row = (icon, item, kind) => `<div class="row"><div class="ic">${icon}</div>
+        <div class="meta"><b>${esc(item.title)}</b>
+          <span>${esc(c.title)}${item.objectKey ? " • مرفوع داخل المنصة" : ""}</span></div>
+        <button class="btn btn-danger btn-sm" data-action="delete-content"
+          data-kind="${kind}" data-id="${item.id}" data-course="${c.id}"
+          data-key="${esc(item.objectKey || "")}">حذف</button></div>`;
+      blocks.push(`<h3 style="margin:20px 0 10px">📚 ${esc(c.title)}</h3>
+        <div class="list">
+          ${content.lectures.map((l) => row("🎬", l, "lectures")).join("")}
+          ${content.files.map((f) => row("📁", f, "files")).join("")}
+          ${content.quizzes.map((q) => `<div class="row"><div class="ic">⚡</div>
+            <div class="meta"><b>${esc(q.title)}</b><span>${esc(c.title)}</span></div>
+            <button class="btn btn-gold btn-sm" data-action="edit-quiz-answers"
+              data-id="${q.id}" data-course="${c.id}">✏️ الإجابات</button>
+            <button class="btn btn-danger btn-sm" data-action="delete-content"
+              data-kind="quizzes" data-id="${q.id}" data-course="${c.id}" data-key="">حذف</button></div>`).join("")}
+          ${!content.lectures.length && !content.files.length && !content.quizzes.length
+            ? `<div class="empty">لا يوجد محتوى بعد.</div>` : ""}
+        </div>`);
+    }
+    return adminShell(blocks.join("") || `<div class="empty">أنشئ كورس أولاً.</div>`);
+  }
+  return adminShell("");
+}
+
+/* Direct admin enrollment: from the students list, pick a student and
+ * activate any course for him — no activation code needed. Codes stay
+ * available as the other way to enroll. */
+function openAdminEnroll(studentUid, studentName) {
+  if (!courses.length) { toast("⚠️ أنشئ كورساً أولاً"); return; }
+  const enrolledIds = new Set(
+    (studentsPage.rows.find((s) => s.id === studentUid)?.enrolled || []).map((e) => e.courseId));
+  openModal(`
+    <h2>🎓 تفعيل كورس للطالب</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
+      الطالب: <b style="color:var(--gold2)">${esc(studentName || "")}</b><br>
+      اختر الكورس وسيُفعَّل على حسابه فوراً في كل أجهزته — بدون كود تفعيل.</p>
+    <div class="list">
+      ${courses.map((c) => {
+        const already = enrolledIds.has(c.id);
+        return `<div class="row"><div class="ic">📚</div>
+          <div class="meta"><b>${esc(c.title)}</b>
+            <span>${esc(c.badge || "")} • ${c.accessType === "open" ? "مفتوح" : "بكود تفعيل"}</span></div>
+          ${already
+            ? `<span class="badge teal">✅ مفعّل بالفعل</span>`
+            : `<button class="btn btn-gold btn-sm" data-action="admin-enroll-course"
+                data-uid="${esc(studentUid)}" data-course="${esc(c.id)}"
+                data-name="${esc(studentName || "")}">تفعيل هذا الكورس</button>`}
+        </div>`;
+      }).join("")}
+    </div>`);
+}
+
+/* ---------------- per-course control panel ---------------- */
+async function openCourseManage(courseId) {
+  const c = courseById(courseId);
+  if (!c) return;
+  const content = await loadCourseContent(courseId).catch(() => ({ lectures: [], files: [], quizzes: [] }));
+  const contentRow = (kind, items, label) => items.length ? `
+    <h3 style="margin:16px 0 8px">${label} (${items.length})</h3>
+    <div class="list">${items.map((it) => `<div class="row"><div class="ic">${kind === "lectures" ? "🎬" : kind === "files" ? "📁" : "📝"}</div>
+      <div class="meta"><b>${esc(it.title)}</b>
+        <span>${it.chapter ? esc(it.chapter) + " • " : ""}${it.published ? "منشور" : "مسودة"}</span></div>
+      <button class="btn btn-danger btn-sm" data-action="delete-content" data-kind="${kind}"
+        data-id="${it.id}" data-course="${courseId}" ${it.objectKey ? `data-key="${esc(it.objectKey)}"` : ""}>حذف</button>
+    </div>`).join("")}</div>` : "";
+  openModal(`
+    <h2>⚙️ إدارة الكورس — ${esc(c.title)}</h2>
+    <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">لوحة تحكم كاملة بهذا الكورس: عدّل بياناته، غيّر نوع الوصول والسعر والغلاف، أو احذف أي محاضرة/ملف/كويز من جواه — من غير ما تمسح الكورس وتبدأ من جديد.</p>
+    <form id="manage-course-form">
+      <div class="field"><label>عنوان الكورس</label>
+        <input id="mc-title" required value="${esc(c.title)}"></div>
+      <div class="field"><label>شارة / تصنيف</label>
+        <input id="mc-badge" value="${esc(c.badge || "")}"></div>
+      <div class="field"><label>وصف الكورس</label>
+        <textarea id="mc-desc" rows="3">${esc(c.description || "")}</textarea></div>
+      <div class="grid2">
+        <div class="field"><label>نوع الوصول</label>
+          <select id="mc-access">
+            <option value="locked" ${c.accessType !== "open" ? "selected" : ""}>🔒 بكود تفعيل (مدفوع)</option>
+            <option value="open" ${c.accessType === "open" ? "selected" : ""}>🌐 مفتوح لكل الطلاب</option>
+          </select></div>
+        <div class="field"><label>الحالة</label>
+          <select id="mc-published">
+            <option value="true" ${c.published ? "selected" : ""}>منشور — يظهر للطلاب</option>
+            <option value="false" ${!c.published ? "selected" : ""}>مسودة — مخفي</option>
+          </select></div>
+        <div class="field"><label>سعر الكورس كاملاً (جنيه — 0 = مجاني)</label>
+          <input id="mc-price" type="number" value="${c.price || 0}" min="0"></div>
+        <div class="field"><label>🖼️ تغيير صورة الغلاف (اختياري)</label>
+          <input id="mc-cover" type="file" accept="image/*"></div>
+      </div>
+      ${c.coverImage ? `<div style="margin-bottom:10px"><img src="${c.coverImage}" alt="الغلاف الحالي" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px;border:1px solid var(--line)"><div style="color:var(--muted);font-size:.82rem;margin-top:4px">الغلاف الحالي — اختار صورة جديدة فوق لتغييره.</div></div>` : ""}
+      <button class="btn btn-gold" type="submit">💾 حفظ التعديلات</button>
+    </form>
+    <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn btn-ghost btn-sm" data-action="manage-codes" data-id="${courseId}">🔑 توليد أكواد تفعيل لهذا الكورس</button>
+      <button class="btn btn-ghost btn-sm" data-action="open-course" data-id="${courseId}">👁️ معاينة الكورس</button>
+    </div>
+    ${contentRow("lectures", content.lectures, "🎬 المحاضرات")}
+    ${contentRow("files", content.files, "📁 الملفات")}
+    ${contentRow("quizzes", content.quizzes, "📝 الكويزات")}
+    ${!content.lectures.length && !content.files.length && !content.quizzes.length
+      ? `<div class="empty">لا يوجد محتوى في هذا الكورس بعد.</div>` : ""}`,
+    true);
+  $("manage-course-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { doc, updateDoc, serverTimestamp } = fb.api.fs;
+    try {
+      const coverImage = await readImageDataUrl("mc-cover", 900, 0.8);
+      if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
+      const patch = {
+        title: $("mc-title").value.trim(), badge: $("mc-badge").value.trim(),
+        description: $("mc-desc").value.trim(),
+        accessType: $("mc-access").value === "open" ? "open" : "locked",
+        published: $("mc-published").value === "true",
+        price: Math.max(0, parseInt($("mc-price").value, 10) || 0),
+        updatedAt: serverTimestamp(),
+      };
+      if (coverImage) patch.coverImage = coverImage;
+      await updateDoc(doc(fb.db, "courses", courseId), patch);
+      await audit("course_updated", { courseId });
+      contentCache.delete(courseId);
+      closeModal();
+      toast("✅ تم حفظ تعديلات الكورس");
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر حفظ التعديلات"}`); }
+  });
+}
+
+/* Animated hero counters: count up from 0 to the target number. */
+function animateCounters() {
+  document.querySelectorAll(".count[data-count]").forEach((el) => {
+    if (el.textContent.trim() === "—") return; // guests: keep the dash
+    const target = parseInt(el.dataset.count, 10) || 0;
+    const start = performance.now(), dur = 900;
+    const tick = (now) => {
+      const p = Math.min(1, (now - start) / dur);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/* ---------------- admin actions ---------------- */
+async function audit(action, details = {}) {
+  const { collection, addDoc, serverTimestamp } = fb.api.fs;
+  await addDoc(collection(fb.db, "auditLog"),
+    { action, details, by: user.uid, createdAt: serverTimestamp() }).catch(() => {});
+}
+function showUpload(prefix, pct, label) {
+  const box = $(`${prefix}-progress`);
+  if (box) box.classList.remove("hidden");
+  if ($(`${prefix}-progress-bar`)) $(`${prefix}-progress-bar`).style.width = `${pct}%`;
+  if (label && $(`${prefix}-progress-label`)) {
+    $(`${prefix}-progress-label`).textContent = `${label} ${pct}%`;
+  }
+}
+
+function bindAdminForms() {
+  document.querySelectorAll(".admin-answer-form").forEach((f) => {
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = f.querySelector(".aa-text").value.trim();
+      if (!text) return;
+      const { doc, updateDoc, serverTimestamp } = fb.api.fs;
+      try {
+        await updateDoc(doc(fb.db, "lectureQuestions", f.dataset.id), {
+          answer: text, status: "answered", answeredBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        toast("📩 تم نشر ردك — السؤال ظهر الآن لكل طلاب الكورس");
+        render();
+      } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الرد"}`); }
+    });
+  });
+  const packageForm = $("package-form");
+  if (packageForm) {
+    const loadPkLectures = async () => {
+      const cid = $("pk-course").value;
+      if (!cid) return;
+      const content = await loadCourseContent(cid).catch(() => ({ lectures: [] }));
+      $("pk-lectures").innerHTML = content.lectures.length
+        ? content.lectures.map((l) => `<label class="row" style="cursor:pointer">
+            <input type="checkbox" class="pk-lecture" value="${l.id}" style="width:auto">
+            <span style="margin-inline-start:8px">${esc(l.title)}${l.chapter ? ` — ${esc(l.chapter)}` : ""}</span>
+          </label>`).join("")
+        : `<p style="color:var(--muted)">لا توجد محاضرات في هذا الكورس بعد.</p>`;
+    };
+    $("pk-course").addEventListener("change", loadPkLectures);
+    loadPkLectures();
+    packageForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const lectureIds = [...document.querySelectorAll(".pk-lecture:checked")].map((c) => c.value);
+      if (!lectureIds.length) { toast("⚠️ اختار محاضرة واحدة على الأقل للباقة"); return; }
+      const { collection, addDoc, serverTimestamp } = fb.api.fs;
+      try {
+        const coverImage = await readImageDataUrl("pk-cover", 900, 0.8);
+        if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
+        await addDoc(collection(fb.db, "packages"), {
+          courseId: $("pk-course").value, title: $("pk-title").value.trim(),
+          price: Math.max(0, parseInt($("pk-price").value, 10) || 0),
+          lectureIds, published: true, coverImage,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        toast(`📦 تم إنشاء الباقة — ${lectureIds.length} محاضرة`);
+        render();
+      } catch (err) { toast(`⚠️ ${err.message || "تعذر إنشاء الباقة"}`); }
+    });
+  }
+  const paySettingsForm = $("payment-settings-form");
+  if (paySettingsForm) paySettingsForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { doc, setDoc, serverTimestamp } = fb.api.fs;
+    try {
+      await setDoc(doc(fb.db, "settings", "payment"), {
+        instapay: $("ps-instapay").value.trim(),
+        vodafone: $("ps-vodafone").value.trim(),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      paymentSettings = { instapay: $("ps-instapay").value.trim(),
+        vodafone: $("ps-vodafone").value.trim() };
+      toast("💳 تم حفظ أرقام الدفع — ستظهر للطلاب عند الاشتراك");
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر حفظ الأرقام"}`); }
+  });
+  const courseForm = $("admin-course-form");
+  if (courseForm) courseForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+    try {
+      const coverImage = await readImageDataUrl("ac-cover", 900, 0.8);
+      if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
+      const ref = doc(collection(fb.db, "courses"));
+      await setDoc(ref, {
+        title: $("ac-title").value.trim(), badge: $("ac-badge").value.trim(),
+        description: $("ac-desc").value.trim(),
+        accessType: $("ac-access").value === "open" ? "open" : "locked",
+        published: $("ac-published").value === "true",
+        price: Math.max(0, parseInt($("ac-price").value, 10) || 0),
+        coverImage,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await audit("course_created", { courseId: ref.id });
+      // Admin owns the course: enroll him immediately so he can preview
+      // lectures/files/quizzes without any activation code.
+      await ensureAdminEnrollment(ref.id);
+      toast("🏛️ تم إنشاء الكورس — ولّد أكواد تفعيل للطلاب من تبويب الأكواد");
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر إنشاء الكورس"}`); }
+  });
+
+  const lectureForm = $("admin-lecture-form");
+  const alSource = $("al-source");
+  if (alSource) alSource.addEventListener("change", () => {
+    const yt = alSource.value === "youtube";
+    const dr = alSource.value === "drive";
+    $("al-youtube-wrap").style.display = yt ? "" : "none";
+    $("al-drive-wrap").style.display = dr ? "" : "none";
+    $("al-file").required = !(yt || dr);
+  });
+  if (lectureForm) lectureForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const courseId = $("al-course").value;
+    const source = $("al-source")?.value || "upload";
+    const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+    const ref = doc(collection(fb.db, "lectures"));
+    const btn = lectureForm.querySelector("[type=submit]");
+    btn.disabled = true;
+    try {
+      // YouTube (unlisted) lecture: no upload, no storage used. The video
+      // plays embedded inside the platform (rel=0, modest branding).
+      if (source === "youtube") {
+        const youtubeId = extractYoutubeId($("al-youtube").value);
+        if (!youtubeId) { toast("⚠️ حط رابط يوتيوب صحيح (أو كود الفيديو)"); btn.disabled = false; return; }
+        await setDoc(ref, {
+          courseId, title: $("al-title").value.trim(),
+          chapter: $("al-chapter").value.trim(), duration: $("al-duration").value.trim(),
+          description: $("al-desc").value.trim(), published: true,
+          price: Math.max(0, parseInt($("al-price").value, 10) || 0),
+          chapterPrice: Math.max(0, parseInt($("al-chapter-price").value, 10) || 0),
+          provider: "youtube", youtubeId, objectKey: "", renditionKeys: {},
+          fileName: "", mimeType: "video/youtube", sizeBytes: 0,
+          processingStatus: "ready_original",
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        await audit("lecture_youtube", { courseId, lectureId: ref.id });
+        toast("▶️ تم نشر المحاضرة من يوتيوب — تشتغل جوه المنصة");
+        contentCache.delete(courseId);
+        await refreshAll(); render();
+        return;
+      }
+      if (source === "drive") {
+        const driveUrl = $("al-drive").value.trim();
+        const driveId = extractDriveId(driveUrl);
+        if (!driveId) { toast("⚠️ حط رابط جوجل درايف صحيح"); btn.disabled = false; return; }
+        await setDoc(ref, {
+          courseId, title: $("al-title").value.trim(),
+          chapter: $("al-chapter").value.trim(), duration: $("al-duration").value.trim(),
+          description: $("al-desc").value.trim(), published: true,
+          price: Math.max(0, parseInt($("al-price").value, 10) || 0),
+          chapterPrice: Math.max(0, parseInt($("al-chapter-price").value, 10) || 0),
+          provider: "drive", driveId, driveUrl, objectKey: "", renditionKeys: {},
+          fileName: "", mimeType: "video/drive", sizeBytes: 0,
+          processingStatus: "ready_original",
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        await audit("lecture_drive", { courseId, lectureId: ref.id });
+        toast("📁 تم نشر المحاضرة من جوجل درايف — تشتغل جوه المنصة");
+        contentCache.delete(courseId);
+        await refreshAll(); render();
+        return;
+      }
+      if (!mediaReady()) { toast(MEDIA_SETUP_MSG); btn.disabled = false; return; }
+      const file = $("al-file").files[0];
+      if (!file) { toast("⚠️ اختر ملف المحاضرة"); btn.disabled = false; return; }
+      const objectKey = await directUpload(file,
+        { courseId, kind: "lecture", ownerId: ref.id },
+        (pct) => showUpload("al", pct, "⏳ جاري رفع المحاضرة داخل المنصة..."));
+      const renditionKeys = {};
+      for (const q of ["720", "360"]) {
+        const rf = $(`al-file-${q}`).files[0];
+        if (rf) {
+          renditionKeys[q] = await directUpload(rf,
+            { courseId, kind: "lecture", ownerId: ref.id, rendition: q },
+            (pct) => showUpload("al", pct, `⏳ جاري رفع نسخة ${q}p...`));
+        }
+      }
+      await setDoc(ref, {
+        courseId, title: $("al-title").value.trim(),
+        chapter: $("al-chapter").value.trim(), duration: $("al-duration").value.trim(),
+        description: $("al-desc").value.trim(), published: true,
+        price: Math.max(0, parseInt($("al-price").value, 10) || 0),
+        chapterPrice: Math.max(0, parseInt($("al-chapter-price").value, 10) || 0),
+        provider: "direct_upload", objectKey, renditionKeys,
+        fileName: file.name, mimeType: file.type, sizeBytes: file.size,
+        processingStatus: Object.keys(renditionKeys).length
+          ? "ready_with_renditions" : "ready_original",
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await audit("lecture_uploaded", { courseId, lectureId: ref.id });
+      toast("🎬 تم رفع المحاضرة داخل المنصة ونشرها للطلاب المشتركين");
+      contentCache.delete(courseId);
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر رفع المحاضرة"}`); btn.disabled = false; }
+  });
+
+  const fileForm = $("admin-file-form");
+  if (fileForm) fileForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const courseId = $("af-course").value;
+    const file = $("af-file").files[0];
+    const richContent = $("af-rich").value.trim();
+    const driveUrl = $("af-drive").value.trim();
+    const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+    const ref = doc(collection(fb.db, "files"));
+    const btn = fileForm.querySelector("[type=submit]");
+    btn.disabled = true;
+    try {
+      // Google Drive file: no upload, no storage used. The student opens
+      // the Drive file directly from the platform.
+      if (driveUrl) {
+        const driveId = extractDriveId(driveUrl);
+        if (!driveId) { toast("⚠️ حط رابط جوجل درايف صحيح"); btn.disabled = false; return; }
+        await setDoc(ref, {
+          courseId, title: $("af-title").value.trim(), category: $("af-category").value,
+          description: $("af-desc").value.trim(), richContent, published: true,
+          provider: "drive", driveUrl, driveId, objectKey: "",
+          fileName: "", mimeType: "", sizeBytes: 0,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        await audit("file_drive", { courseId, fileId: ref.id });
+        toast("📁 تم ربط الملف من جوجل درايف ونشره");
+        contentCache.delete(courseId);
+        await refreshAll(); render();
+        return;
+      }
+      if (!file && !richContent) { toast("⚠️ اختر ملفاً أو اكتب محتوى نصياً"); btn.disabled = false; return; }
+      if (file && !mediaReady()) { toast(MEDIA_SETUP_MSG); btn.disabled = false; return; }
+      const objectKey = file ? await directUpload(file,
+        { courseId, kind: "file", ownerId: ref.id },
+        (pct) => showUpload("af", pct, "⏳ جاري رفع الملف داخل المنصة...")) : "";
+      await setDoc(ref, {
+        courseId, title: $("af-title").value.trim(), category: $("af-category").value,
+        description: $("af-desc").value.trim(), richContent, published: true,
+        provider: file ? "direct_upload" : "rich_text", objectKey,
+        fileName: file ? file.name : "", mimeType: file ? file.type : "",
+        sizeBytes: file ? file.size : 0,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await audit("file_uploaded", { courseId, fileId: ref.id });
+      toast("📁 تم رفع الملف بصيغته الأصلية ونشره داخل المنصة");
+      contentCache.delete(courseId);
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر رفع الملف"}`); btn.disabled = false; }
+  });
+
+  const quizForm = $("admin-quiz-form");
+  if (quizForm) {
+    addQuizQuestionBlock();
+    quizForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const blocks = [...document.querySelectorAll(".builder-q")];
+      const questions = blocks.map((b) => ({
+        q: b.querySelector(".bq-text").value.trim(),
+        options: [0, 1, 2, 3].map((i) => b.querySelector(`.bq-opt${i}`).value.trim()),
+        correct: parseInt(b.querySelector(".bq-correct").value, 10),
+        explanation: b.querySelector(".bq-exp").value.trim(),
+      })).filter((q) => q.q && q.options.every(Boolean));
+      if (!questions.length) { toast("⚠️ أضف سؤالاً كاملاً واحداً على الأقل (نص + 4 اختيارات)"); return; }
+      const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+      const ref = doc(collection(fb.db, "quizzes"));
+      const answerSalt = [...crypto.getRandomValues(new Uint8Array(16))]
+        .map((b) => b.toString(16).padStart(2, "0")).join("");
+      try {
+        const answerHashes = [];
+        for (let i = 0; i < questions.length; i++) {
+          answerHashes.push(await sha256Hex(
+            `${answerSalt}:${ref.id}:${i}:${questions[i].correct}`));
+        }
+        const courseId = $("aq-course").value;
+        const isFinal = $("aq-final")?.checked === true;
+        await setDoc(ref, {
+          courseId, title: $("aq-title").value.trim(),
+          duration: parseInt($("aq-duration").value, 10) || (isFinal ? 60 : 0),
+          passScore: parseInt($("aq-pass").value, 10) || 60,
+          maxAttempts: isFinal ? 1 : (parseInt($("aq-max-attempts").value, 10) || 0),
+          isFinal,
+          description: $("aq-desc").value.trim(), published: true,
+          questions: questions.map(({ q, options }) => ({ q, options })),
+          answerSalt, answerHashes, gradingMode: "spark_hash",
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        // Private keys for the optional future server-grading path + bank.
+        await setDoc(doc(fb.db, "quizAnswerKeys", ref.id), {
+          correctAnswers: questions.map((q) => q.correct),
+          explanations: questions.map((q) => q.explanation),
+          updatedAt: serverTimestamp(),
+        });
+        for (const q of questions) {
+          const qRef = doc(collection(fb.db, "questionBank"));
+          await setDoc(qRef, {
+            courseId, q: q.q, options: q.options, published: true,
+            quizId: ref.id, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        await audit("quiz_created", { courseId, quizId: ref.id });
+        toast("⚡ تم نشر الكويز — تصحيح فوري وحفظ نتيجة على كل الأجهزة");
+        contentCache.delete(courseId);
+        await refreshAll(); render();
+      } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الكويز"}`); }
+    });
+  }
+
+  const codesForm = $("admin-codes-form");
+  if (codesForm) codesForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { doc, writeBatch, serverTimestamp, Timestamp } = fb.api.fs;
+    const courseId = $("acd-course").value;
+    const count = Math.max(1, Math.min(500, Number($("acd-count").value) || 1));
+    const maxUses = Math.max(1, Math.min(100000, Number($("acd-uses").value) || 1));
+    const days = Math.max(1, Number($("acd-days").value) || 365);
+    try {
+      const codes = [];
+      const batch = writeBatch(fb.db);
+      const expiresAt = Timestamp.fromMillis(Date.now() + days * 86400000);
+      for (let i = 0; i < count; i++) {
+        const code = randomActivationCode();
+        codes.push(code);
+        batch.set(doc(fb.db, "activationCodes", await codeHashOf(code)), {
+          courseId, maxUses, usedCount: 0, active: true, expiresAt,
+          createdBy: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      await audit("codes_generated", { courseId, count });
+      const out = $("acd-output");
+      out.value = codes.join("\n");
+      out.classList.remove("hidden");
+      $("acd-actions").classList.remove("hidden");
+      toast("🎟️ تم توليد الأكواد — انسخها الآن، لن تظهر مرة أخرى");
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر توليد الأكواد"}`); }
+  });
+
+  const notifForm = $("admin-notif-form");
+  if (notifForm) notifForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { collection, addDoc, serverTimestamp } = fb.api.fs;
+    try {
+      const title = $("an-title").value.trim(), body = $("an-body").value.trim();
+      const courseId = $("an-course").value || null;
+      await addDoc(collection(fb.db, "notifications"), {
+        courseId, title, body,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      // Device push broadcast: picked up by the scheduled push job (≤10 min)
+      // and sent to every subscribed device (course-scoped when a course
+      // is chosen). Students who never enabled push get nothing — the
+      // banner asks them to enable on their next visit.
+      if ($("an-push")?.checked) {
+        await addDoc(collection(fb.db, "broadcasts"), {
+          courseId, title, body, by: user.uid,
+          createdAt: serverTimestamp(), sentAt: null, sentCount: 0,
+        });
+      }
+      toast("🔔 تم نشر الإشعار");
+      await loadNotifications(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الإشعار"}`); }
+  });
+}
+
+let quizBlockSeq = 0;
+function addQuizQuestionBlock() {
+  const host = $("aq-questions");
+  if (!host) return;
+  quizBlockSeq++;
+  const div = document.createElement("div");
+  div.className = "qblock builder-q";
+  div.innerHTML = `
+    <h4>سؤال ${quizBlockSeq}</h4>
+    <div class="field"><label>نص السؤال</label><input class="bq-text" placeholder="اكتب السؤال"></div>
+    <div class="grid2">
+      ${[0, 1, 2, 3].map((i) => `<div class="field"><label>اختيار ${"أبجد"[i]}</label>
+        <input class="bq-opt${i}" placeholder="الاختيار ${"أبجد"[i]}"></div>`).join("")}
+    </div>
+    <div class="grid2">
+      <div class="field"><label>الإجابة الصحيحة</label>
+        <select class="bq-correct">
+          <option value="0">أ</option><option value="1">ب</option>
+          <option value="2">ج</option><option value="3">د</option>
+        </select></div>
+      <div class="field"><label>شرح الإجابة (اختياري)</label>
+        <input class="bq-exp" placeholder="شرح يظهر في المراجعة مستقبلاً"></div>
+    </div>
+    <button class="btn btn-danger btn-sm" type="button" data-action="quiz-remove-q">حذف السؤال</button>`;
+  host.appendChild(div);
+}
+
+/* ---------------- render + global actions ---------------- */
+async function render() {
+  renderNav();
+  const app = $("app");
+  if (!isFirebaseConfigured) {
+    app.innerHTML = `<div class="notice" style="margin-top:30px">
+      ⚠️ Firebase غير مربوط بعد — ضع إعدادات المشروع في public/firebase-config.js</div>`;
+    return;
+  }
+  if (!fb) { app.innerHTML = `<div class="spinner"></div>`; return; }
+  const needsAuth = ["courses", "dashboard", "course", "notifications", "admin", "leaderboard"].includes(route.name);
+  if (needsAuth && !user) {
+    app.innerHTML = viewHome();
+    openAuth("login");
+    return;
+  }
+  app.innerHTML = `<div class="spinner"></div>`;
+  try {
+    let html;
+    switch (route.name) {
+      case "courses": html = viewCourses(); break;
+      case "dashboard": html = await viewDashboard(); break;
+      case "leaderboard": html = await viewLeaderboard(); break;
+      case "course": html = await viewCourse(route.param); break;
+      case "notifications": html = viewNotifications(); break;
+      case "admin": html = await viewAdmin(); break;
+      default: html = viewHome();
+    }
+    app.innerHTML = pushBanner() + html;
+    animateCounters();
+    bindAdminForms();
+    const search = $("catalog-search");
+    if (search) search.addEventListener("input", (e) => {
+      catalogFilter.q = e.target.value;
+      const pos = e.target.selectionStart;
+      render().then(() => {
+        const s = $("catalog-search");
+        if (s) { s.focus(); s.setSelectionRange(pos, pos); }
+      });
+    });
+    const sSearch = $("students-search");
+    if (sSearch) sSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.querySelector("[data-action=students-search-btn]")?.click();
+    });
+  } catch (err) {
+    console.error(err);
+    app.innerHTML = `<div class="empty"><span class="big">⚠️</span>
+      حدث خطأ أثناء التحميل. <a href="#/">عودة للرئيسية</a></div>`;
+  }
+  window.scrollTo({ top: 0 });
+}
+
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const action = el.dataset.action;
+  if (action === "nav") {
+    closeDrawer();
+    if (el.dataset.nav === "logout") { logout(); return; }
+    if (el.dataset.nav === "login") { openAuth("login"); return; }
+    if (el.dataset.nav === "register") { openAuth("register"); return; }
+    go(el.dataset.hash || "#/");
+  }
+  else if (action === "auth") openAuth(el.dataset.tab || "login");
+  else if (action === "auth-tab") openAuth(el.dataset.tab);
+  else if (action === "forgot") { e.preventDefault(); handleForgot(); }
+  else if (action === "close-modal") closeModal();
+  else if (action === "resend-verify") {
+    await fb.api.auth.sendEmailVerification(user).catch(() => {});
+    toast("📧 أرسلنا رابط تأكيد جديد إلى بريدك");
+  }
+  else if (action === "redeem") openRedeem(el.dataset.id || "");
+  else if (action === "home-redeem") {
+    const code = $("home-redeem-code").value.trim();
+    if (!code) { toast("⚠️ أدخل كود التفعيل"); return; }
+    try {
+      const r = await redeemActivationCode(code);
+      toast(r.alreadyEnrolled ? "✅ الكورس مفعّل على حسابك بالفعل" : "🎉 تم تفعيل الكورس");
+      await refreshAll(); go(`#/course/${r.courseId}`);
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر تفعيل الكود"}`); }
+  }
+  else if (action === "open-course") { courseTab = "lectures"; go(`#/course/${el.dataset.id}`); }
+  else if (action === "course-tab") { courseTab = el.dataset.tab; render(); }
+  else if (action === "catalog-filter") { catalogFilter.mode = el.dataset.mode; render(); }
+  else if (action === "play-lecture" || action === "open-file" || action === "open-quiz") {
+    const content = await loadCourseContent(el.dataset.course);
+    if (action === "play-lecture") {
+      const l = content.lectures.find((x) => x.id === el.dataset.id);
+      if (l) openLecture(l);
+    } else if (action === "open-file") {
+      const f = content.files.find((x) => x.id === el.dataset.id);
+      if (f) openFile(f);
+    } else {
+      const q = content.quizzes.find((x) => x.id === el.dataset.id);
+      if (q) openQuiz(q);
+    }
+  }
+  else if (action === "quiz-opt") {
+    quizRun.answers[Number(el.dataset.q)] = Number(el.dataset.opt);
+    el.parentElement.querySelectorAll(".opt").forEach((o) => o.classList.remove("sel"));
+    el.classList.add("sel");
+  }
+  else if (action === "quiz-submit") submitQuiz(false);
+  else if (action === "admin-tab") { adminTab = el.dataset.tab; render(); }
+  else if (action === "quiz-add-q") addQuizQuestionBlock();
+  else if (action === "quiz-remove-q") el.closest(".builder-q")?.remove();
+  else if (action === "codes-copy") {
+    await navigator.clipboard.writeText($("acd-output").value).catch(() => {});
+    toast("📋 تم نسخ الأكواد");
+  }
+  else if (action === "codes-download") {
+    const blob = new Blob([$("acd-output").value], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "ph-academy-codes.txt";
+    a.click(); URL.revokeObjectURL(a.href);
+  }
+  else if (action === "students-search-btn") {
+    studentsPage.search = $("students-search").value;
+    studentsPage.rows = [];
+    await loadStudentsPage(true).catch(() => {});
+    render();
+  }
+  else if (action === "students-reset") {
+    studentsPage = { rows: [], cursor: null, exhausted: false, search: "" };
+    await loadStudentsPage(true).catch(() => {});
+    render();
+  }
+  else if (action === "students-more") {
+    await loadStudentsPage(false).catch(() => {});
+    render();
+  }
+  else if (action === "lecture-questions") {
+    const content = await loadCourseContent(el.dataset.course);
+    const l = content.lectures.find((x) => x.id === el.dataset.id);
+    if (l) openLectureQuestions(l);
+  }
+  else if (action === "students-export") {
+    try {
+      // Fetch all students (bounded, 1000) for the report, not just the page.
+      const { orderBy, limit } = fb.api.fs;
+      const users = (await queryDocs("users", [orderBy("createdAt", "desc"), limit(1000)]))
+        .filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase());
+      const uids = users.map((u) => u.id);
+      const [enr, prog, att] = await Promise.all([
+        rowsForUids("enrollments", uids), rowsForUids("progress", uids),
+        rowsForUids("quizAttempts", uids),
+      ]);
+      const byUid = (rows) => { const m = new Map();
+        for (const r of rows) { if (!m.has(r.uid)) m.set(r.uid, []); m.get(r.uid).push(r); } return m; };
+      const enrM = byUid(enr), progM = byUid(prog), attM = byUid(att);
+      const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const lines = [["الاسم", "الإيميل", "الرقم الجامعي", "الهاتف", "الكورسات المفعلة",
+        "محاضرات مكتملة", "عدد الكويزات", "متوسط درجات الكويزات %", "تاريخ التسجيل"]
+        .map(escCsv).join(",")];
+      for (const u of users) {
+        const enrolled = (enrM.get(u.id) || []).filter((e) => e.status === "active")
+          .map((e) => courseById(e.courseId)?.title || e.courseId).join(" | ");
+        const completed = (progM.get(u.id) || []).filter((p) => p.completed).length;
+        const atts = attM.get(u.id) || [];
+        const avg = atts.length
+          ? Math.round(atts.reduce((s, a) => s + (a.percent || 0), 0) / atts.length) : "";
+        lines.push([u.name, u.email, u.acuId, u.phone, enrolled, completed,
+          atts.length, avg, fmtDate(u.createdAt)].map(escCsv).join(","));
+      }
+      const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `ph-academy-report-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click(); URL.revokeObjectURL(a.href);
+      toast(`📥 تم تحميل تقرير Excel — ${users.length} طالب`);
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر تحميل التقرير"}`); }
+  }
+  else if (action === "delete-package") {
+    if (!confirm("حذف هذه الباقة؟ الطلاب المشتركين فيها بالفعل يحتفظون بمحاضراتهم.")) return;
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, "packages", el.dataset.id));
+    toast("🗑️ تم حذف الباقة"); render();
+  }
+  else if (action === "pay-subscribe") {
+    openPaySubscribe(el.dataset.kind, el.dataset.id, el.dataset.course);
+  }
+  else if (action === "payment-approve" || action === "payment-reject") {
+    if (!isAdmin) { toast("⛔ الموافقة على طلبات الدفع للأدمن فقط"); return; }
+    const { doc, getDoc, updateDoc, setDoc, serverTimestamp } = fb.api.fs;
+    const ref = doc(fb.db, "paymentRequests", el.dataset.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) { toast("⚠️ الطلب غير موجود"); return; }
+    const r = snap.data();
+    if (action === "payment-reject") {
+      await updateDoc(ref, { status: "rejected", reviewedBy: user.uid, updatedAt: serverTimestamp() });
+      toast("❌ تم رفض طلب الدفع");
+      render(); return;
+    }
+    // Approve: create the matching enrollment(s), then mark the request paid.
+    if (r.kind === "package") {
+      const pkgSnap = await getDoc(doc(fb.db, "packages", r.targetId));
+      const lectureIds = pkgSnap.exists() ? (pkgSnap.data().lectureIds || []) : [];
+      for (const lid of lectureIds) {
+        await setDoc(doc(fb.db, "enrollments", `${r.uid}_${lectureKey(lid)}`), {
+          uid: r.uid, courseId: r.courseId, lectureId: lid, chapter: "",
+          scope: "lecture", status: "active", source: "payment",
+          paymentRequestId: el.dataset.id,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        }, { merge: true });
+      }
+    } else {
+      const enrId = r.kind === "lecture" ? `${r.uid}_${lectureKey(r.targetId)}`
+        : r.kind === "chapter" ? `${r.uid}_${chapterKey(r.courseId, r.chapter)}`
+        : `${r.uid}_${r.courseId}`;
+      await setDoc(doc(fb.db, "enrollments", enrId), {
+        uid: r.uid, courseId: r.courseId,
+        lectureId: r.kind === "lecture" ? r.targetId : "",
+        chapter: r.kind === "chapter" ? r.chapter : "",
+        scope: r.kind, status: "active", source: "payment",
+        paymentRequestId: el.dataset.id,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+    await updateDoc(ref, { status: "paid", reviewedBy: user.uid, updatedAt: serverTimestamp() });
+    await audit("payment_approved", { requestId: el.dataset.id, uid: r.uid });
+    toast("✅ تم تأكيد الدفع وتفعيل الاشتراك للطالب");
+    render();
+  }
+  else if (action === "enable-push") enablePush();
+  else if (action === "disable-push") disablePush();
+  else if (action === "dismiss-push") {
+    try { localStorage.setItem("ph-push-dismissed-until", String(Date.now() + 3 * 24 * 3600 * 1000)); } catch {}
+    render();
+  }
+  else if (action === "admin-enroll") openAdminEnroll(el.dataset.uid, el.dataset.name);
+  else if (action === "student-exams") openStudentExams(el.dataset.uid, el.dataset.name);
+  else if (action === "student-progress") openStudentProgress(el.dataset.uid, el.dataset.name);
+  else if (action === "review-attempt") openAttemptReview(el.dataset.id);
+  else if (action === "toggle-answer") toggleAttemptAnswer(el.dataset.id, Number(el.dataset.q), el.dataset.cur === "1");
+  else if (action === "edit-quiz-answers") openEditQuizAnswers(el.dataset.id);
+  else if (action === "regrade-quiz") { closeModal(); await regradeQuiz(el.dataset.id); }
+  else if (action === "set-role" || action === "delete-user" || action === "restore-user" || action === "suspend-user") {
+    // Role management: promoting/demoting is the OWNER's power alone.
+    // Deleting a STUDENT account is allowed for any admin; deleting staff
+    // (admin/moderator) is owner-only. Firestore rules enforce this too.
+    if (!isAdmin) { toast("⛔ تغيير الأدوار وحذف الحسابات للأدمن فقط"); return; }
+    const uid = el.dataset.uid;
+    const { doc, updateDoc, writeBatch, serverTimestamp } = fb.api.fs;
+    if (action === "set-role") {
+      if (!isOwner) { toast("⛔ ترقية الأدوار للمالك فقط — أنت الأدمن الأعلى"); return; }
+      const role = el.dataset.role;
+      if (!["admin", "moderator", "student"].includes(role)) return;
+      await updateDoc(doc(fb.db, "users", uid), { role, updatedAt: serverTimestamp() });
+      toast(role === "admin" ? "👑 تمت ترقيته لأدمن — يقدر يعمل كل حاجة"
+        : role === "moderator" ? "🛡️ تمت ترقيته لمشرف — يرد على الأسئلة ويشوف الطلاب والمدفوعات"
+        : "🎓 تم إرجاعه طالباً عادياً");
+      studentsPage.rows = [];
+      await loadStudentsPage(true).catch(() => {});
+      render();
+    } else if (action === "suspend-user") {
+      // Suspend: account stays with all its data, but cannot enter the
+      // platform until the owner re-enables it. No data is wiped.
+      const row = studentsPage.rows.find((r) => r.id === uid);
+      if (!isOwner && row?.role !== "student") { toast("⛔ تعطيل حسابات الأدمن والمشرفين للمالك فقط"); return; }
+      await updateDoc(doc(fb.db, "users", uid), {
+        disabled: true, suspendedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      toast("⏸️ تم تعطيل الحساب — مش هيقدر يدخل، وكل بياناته محفوظة زي ما هي");
+      studentsPage.rows = [];
+      await loadStudentsPage(true).catch(() => {});
+      render();
+    } else if (action === "delete-user") {
+      const row = studentsPage.rows.find((r) => r.id === uid);
+      if (!isOwner && row?.role !== "student") { toast("⛔ حذف حسابات الأدمن والمشرفين للمالك فقط"); return; }
+      if (!confirm(`حذف حساب "${el.dataset.name || uid}" نهائياً؟\nسيتم مسح كورساته وتقدمه ونتائج الكويزات وطلبات الدفع، ومنعه من الدخول للمنصة.`)) return;
+      const batch = writeBatch(fb.db);
+      for (const name of ["enrollments", "progress", "quizAttempts", "leaderboard", "paymentRequests"]) {
+        for (const r of await rowsForUids(name, [uid])) batch.delete(doc(fb.db, name, r.id));
+      }
+      await batch.commit().catch(() => {});
+      await updateDoc(doc(fb.db, "users", uid), {
+        disabled: true, role: "student",
+        deletedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      toast("🗑️ تم حذف الحساب ومسح بياناته ومنعه من الدخول");
+      studentsPage.rows = [];
+      await loadStudentsPage(true).catch(() => {});
+      render();
+    } else {
+      if (!isOwner) { toast("⛔ إعادة التفعيل للمالك فقط"); return; }
+      await updateDoc(doc(fb.db, "users", uid), { disabled: false, suspendedAt: null, deletedAt: null, updatedAt: serverTimestamp() });
+      toast("✅ تمت إعادة تفعيل الحساب — يدخل تاني بكل بياناته");
+      studentsPage.rows = [];
+      await loadStudentsPage(true).catch(() => {});
+      render();
+    }
+  }
+  else if (action === "admin-enroll-course") {
+    try {
+      await adminEnrollStudent(el.dataset.uid, el.dataset.course);
+      closeModal();
+      toast(`🎉 تم تفعيل الكورس لـ ${el.dataset.name || "الطالب"} — بدون كود`);
+      studentsPage.rows = [];
+      await loadStudentsPage(true).catch(() => {});
+      render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر تفعيل الكورس"}`); }
+  }
+  else if (action === "toggle-course") {
+    const c = courseById(el.dataset.id);
+    const { doc, updateDoc, serverTimestamp } = fb.api.fs;
+    await updateDoc(doc(fb.db, "courses", c.id),
+      { published: !c.published, updatedAt: serverTimestamp() }).catch(() => {});
+    await refreshAll(); render();
+  }
+  else if (action === "free-package") {
+    // Free package (price 0): activate its lectures directly, no payment.
+    const p = homePackages.find((x) => x.id === el.dataset.id);
+    if (!p) { toast("⚠️ الباقة غير موجودة"); return; }
+    if (isAdmin) { toast("👑 أنت الأدمن — الباقة مفتوحة لك للمعاينة"); return; }
+    const { doc, setDoc, serverTimestamp } = fb.api.fs;
+    const ids = p.lectureIds || [];
+    for (const lid of ids) {
+      await setDoc(doc(fb.db, "enrollments", `${user.uid}_lecture_${lid}`), {
+        uid: user.uid, courseId: p.courseId, lectureId: lid, scope: "lecture",
+        status: "active", source: "free_package", paymentRequestId: "",
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+    toast(`✅ تم تفعيل باقة "${p.title}" مجاناً`);
+    await refreshAll(); render();
+  }
+  else if (action === "yt-complete") {
+    if (isAdmin) { toast("👑 معاينة أدمن — لا تُحفظ"); return; }
+    if (!currentLecture) return;
+    await writeProgress(currentLecture, { currentTime: 1, duration: 1 });
+    toast("✅ تم تسجيل المحاضرة كمكتملة");
+    render();
+  }
+  else if (action === "car-scroll") {
+    const car = $("courses-carousel");
+    if (car) car.scrollBy({ left: Number(el.dataset.dir || 1) * -340, behavior: "smooth" });
+  }
+  else if (action === "manage-course") { openCourseManage(el.dataset.id); }
+  else if (action === "manage-codes") {
+    closeModal();
+    adminTab = "codes";
+    render();
+    setTimeout(() => { const s = $("acd-course"); if (s) s.value = el.dataset.id; }, 60);
+  }
+  else if (action === "delete-course") {
+    if (!confirm("حذف الكورس نهائياً؟ المحتوى المرتبط به سيبقى في قاعدة البيانات لكن الكورس سيختفي.")) return;
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, "courses", el.dataset.id)).catch(() => {});
+    await audit("course_deleted", { courseId: el.dataset.id });
+    toast("🗑️ تم حذف الكورس");
+    await refreshAll(); render();
+  }
+  else if (action === "delete-notif") {
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, "notifications", el.dataset.id)).catch(() => {});
+    await loadNotifications(); render();
+  }
+  else if (action === "delete-content") {
+    if (!confirm("حذف هذا العنصر نهائياً؟")) return;
+    const { doc, deleteDoc } = fb.api.fs;
+    await deleteDoc(doc(fb.db, el.dataset.kind, el.dataset.id)).catch(() => {});
+    if (el.dataset.key && mediaReady()) {
+      await mediaPost("/delete",
+        { courseId: el.dataset.course, objectKey: el.dataset.key }).catch(() => {});
+    }
+    if (el.dataset.kind === "quizzes") {
+      await deleteDoc(doc(fb.db, "quizAnswerKeys", el.dataset.id)).catch(() => {});
+    }
+    await audit("content_deleted", { kind: el.dataset.kind, id: el.dataset.id });
+    toast("🗑️ تم الحذف");
+    contentCache.delete(el.dataset.course);
+    render();
+    // If the delete happened inside the per-course control panel,
+    // refresh the panel itself so the item disappears from the list.
+    if ($("modal").classList.contains("open") && el.dataset.course) {
+      closeModal(); openCourseManage(el.dataset.course);
+    }
+  }
+});
+
+/* ---------------- boot ---------------- */
+parseRoute();
+renderNav();
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./service-worker.js").catch(() => {});
+}
+if (!isFirebaseConfigured) {
+  render();
+} else {
+  initFirebase().catch((err) => {
+    console.error("[PH Academy] Firebase init failed", err);
+    $("app").innerHTML = `<div class="empty"><span class="big">⚠️</span>
+      تعذر الاتصال بـ Firebase — راجع الاتصال وحاول مرة أخرى.</div>`;
+  });
+}
