@@ -422,12 +422,10 @@ async function loadCatalog() {
   if (!fb) return;
   const { where, orderBy, limit } = fb.api.fs;
   if (user && isAdmin) {
-    courses = await queryDocs("courses", [orderBy("createdAt", "asc"), limit(PAGE.courses)])
-      .catch(() => queryDocs("courses", [limit(PAGE.courses)]));
+    courses = await queryDocs("courses", [limit(PAGE.courses)]);
   } else if (user) {
     courses = await queryDocs("courses",
-      [where("published", "==", true), orderBy("createdAt", "asc"), limit(PAGE.courses)])
-      .catch(() => queryDocs("courses", [where("published", "==", true), limit(PAGE.courses)]));
+      [where("published", "==", true), limit(PAGE.courses)]);
   } else {
     courses = []; // rules: catalogue requires sign-in
   }
@@ -440,9 +438,9 @@ async function refreshAll() {
   const [enr, prog, att] = await Promise.all([
     queryDocs("enrollments", [where("uid", "==", user.uid), limit(PAGE.courses)]),
     queryDocs("progress", [where("uid", "==", user.uid),
-      orderBy("updatedAt", "desc"), limit(PAGE.ownProgress)]).catch(() => []),
+      limit(PAGE.ownProgress)]).catch(() => []),
     queryDocs("quizAttempts", [where("uid", "==", user.uid),
-      orderBy("createdAt", "desc"), limit(PAGE.ownAttempts)]).catch(() => []),
+      limit(PAGE.ownAttempts)]).catch(() => []),
   ]);
   enrollments = new Map(enr.filter((e) => e.status === "active" && !e.lectureId && !e.chapter).map((e) => [e.courseId, e]));
   chapterEnrollments = new Set(enr.filter((e) => e.status === "active" && e.chapter)
@@ -465,7 +463,7 @@ async function loadNotifications() {
   const uniq = [...new Set(scopes)];
   const chunks = await Promise.all(uniq.map((courseId) =>
     queryDocs("notifications", [where("courseId", "==", courseId),
-      orderBy("createdAt", "desc"), limit(PAGE.notifications)]).catch(() => [])));
+      limit(PAGE.notifications)]).catch(() => [])));
   const seen = new Map();
   for (const n of chunks.flat()) seen.set(n.id, n);
   notifications = [...seen.values()]
@@ -477,10 +475,9 @@ async function loadCourseContent(courseId) {
   if (contentCache.has(courseId)) return contentCache.get(courseId);
   const { where, orderBy, limit } = fb.api.fs;
   const part = (name) => queryDocs(name, [where("courseId", "==", courseId),
-    where("published", "==", true), orderBy("createdAt", "asc"),
-    limit(PAGE.contentPerCourse)]).catch(() =>
-    queryDocs(name, [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)])
-      .then((rows) => rows.filter((r) => r.published === true || isAdmin)));
+    where("published", "==", true), limit(PAGE.contentPerCourse)])
+    .then((rows) => rows.sort((a,b)=>tsMs(a.createdAt)-tsMs(b.createdAt)))
+    .catch(() => []);
   const [lectures, files, quizzes] = await Promise.all(
     [part("lectures"), part("files"), part("quizzes")]);
   const content = { lectures, files, quizzes };
@@ -1241,7 +1238,7 @@ function startNotificationWatcher() {
   seenNotifIds = new Set(notifications.map((n) => n.id));
   [...new Set(scopes)].slice(0, 12).forEach((courseId) => {
     const q = query(collection(fb.db, "notifications"),
-      where("courseId", "==", courseId), orderBy("createdAt", "desc"), limit(10));
+      where("courseId", "==", courseId), limit(20));
     const unsub = onSnapshot(q, (snap) => {
       let changed = false;
       snap.docChanges().forEach((ch) => {
@@ -3866,8 +3863,10 @@ function bindAdminForms() {
         await addDoc(collection(fb.db, "broadcasts"), {
           courseId, title, body, by: user.uid,
           createdAt: serverTimestamp(), sentAt: null, sentCount: 0,
-        });
+        }).catch(() => {});
       }
+      await loadNotifications().catch(() => {});
+      startNotificationWatcher();
       toast("🔔 تم نشر الإشعار — هيوصل فورًا داخل المنصة، وللأجهزة المفعّلة طول ما المنصة مفتوحة");
       await loadNotifications(); render();
     } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الإشعار"}`); }
