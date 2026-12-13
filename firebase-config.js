@@ -14,12 +14,15 @@ export const firebaseConfig = {
 
 // Google Drive direct upload / Picker (admin uploads lectures & files
 // straight to Drive from inside the platform, link auto-filled).
-// One-time setup: GOOGLE-DRIVE-SETUP-AR.md in the repo root.
-// clientId + apiKey are public identifiers (restrict the API key by
-// HTTP referrer in Google Cloud) — NEVER put a client secret here.
+// clientId + apiKey are public identifiers — NEVER put a client secret here.
+// API key HTTP referrers in Google Cloud: kareememad01.github.io/*,
+// kareememad01.github.io/teryaq/*, docs.google.com/* and drive.google.com/*
+// (Picker runs in a Google iframe; without the Google referrers Picker
+// reports "The API developer key is invalid").
+// API restrictions: Google Drive API + Google Picker API only.
 export const googleDriveConfig = {
-  clientId: "813836729000-tftpeamhr6jl4s2ug9ju3chb2knh4o79.apps.googleusercontent.com", // OAuth 2.0 Web client ID (…apps.googleusercontent.com)
-  apiKey: "AIzaSyDJekZt2KOYxtHGgQWNJOx-7O3fiz46bAc", // Browser API key restricted to this site + Drive/Picker APIs
+  clientId: "813836729000-tftpeamhr6jl4s2ug9ju3chb2knh4o79.apps.googleusercontent.com",
+  apiKey: "AIzaSyDJekZt2KOYxtHGgQWNJOx-7O3fiz46bAc",
   appId: "813836729000", // Google Cloud project number (for Picker)
   folderId: "" // optional: Drive folder ID to upload into ("" = My Drive root)
 };
