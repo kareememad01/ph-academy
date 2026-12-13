@@ -12,4 +12,16 @@ export const firebaseConfig = {
   mediaWorkerUrl: ""
 };
 
+// Google Drive direct upload / Picker (admin uploads lectures & files
+// straight to Drive from inside the platform, link auto-filled).
+// One-time setup: GOOGLE-DRIVE-SETUP-AR.md in the repo root.
+// clientId + apiKey are public identifiers (restrict the API key by
+// HTTP referrer in Google Cloud) — NEVER put a client secret here.
+export const googleDriveConfig = {
+  clientId: "", // OAuth 2.0 Web client ID (…apps.googleusercontent.com)
+  apiKey: "",   // Browser API key restricted to this site + Drive/Picker APIs
+  appId: "813836729000", // Google Cloud project number (for Picker)
+  folderId: "", // optional: Drive folder ID to upload into ("" = My Drive root)
+};
+
 export const isFirebaseConfigured = true;
