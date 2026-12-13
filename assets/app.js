@@ -261,6 +261,15 @@ const readImageDataUrl = (inputId, maxDim = 900, quality = 0.8) => new Promise((
   img.onerror = () => resolve("");
   img.src = URL.createObjectURL(f);
 });
+/* Course/package cover from Google Drive: the Drive buttons fill a link
+ * input; store a thumbnail URL (renders as <img>) instead of base64. */
+const driveCoverImage = (inputId) => {
+  const v = document.getElementById(inputId)?.value.trim() || "";
+  if (!v) return "";
+  const id = extractDriveId(v);
+  if (id) return `https://drive.google.com/thumbnail?id=${id}&sz=w1200`;
+  return /^https?:\/\//i.test(v) ? v : "";
+};
 const fmtSize = (n) => !n ? "" : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 const fmtClock = (s) => { s = Math.max(0, Math.floor(s || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -3305,7 +3314,11 @@ async function viewAdmin() {
               <input id="ac-price" type="number" value="0" min="0"></div>
           </div>
           <div class="field"><label>🖼️ صورة غلاف الكورس (اختيارية — لو سبتها فاضية يظهر اللوجو)</label>
-            <input id="ac-cover" type="file" accept="image/*"></div>
+            <input id="ac-cover" type="file" accept="image/*">
+            <label style="margin-top:10px">أو غلاف من جوجل درايف (ارفع من هنا أو الصق رابط — لو مليته هو اللي هيتستخدم)</label>
+            <input id="ac-cover-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+            ${driveButtons({ target: "ac-cover-drive", title: "", status: "ac-cover-drive-status",
+              accept: "image/*", mimeTypes: "image/*", progress: "" })}</div>
           <button class="btn btn-gold" type="submit">إنشاء الكورس</button>
         </form>
       </div>
@@ -3533,7 +3546,11 @@ async function viewAdmin() {
           <div class="field"><label>سعر الباقة (جنيه)</label>
             <input id="pk-price" type="number" value="0" min="0"></div>
           <div class="field"><label>🖼️ صورة غلاف الباقة (اختيارية — خاصة بالباقة دي بس، ولو سبتها فاضية يظهر اللوجو)</label>
-            <input id="pk-cover" type="file" accept="image/*"></div>
+            <input id="pk-cover" type="file" accept="image/*">
+            <label style="margin-top:10px">أو غلاف من جوجل درايف (ارفع من هنا أو الصق رابط — لو مليته هو اللي هيتستخدم)</label>
+            <input id="pk-cover-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+            ${driveButtons({ target: "pk-cover-drive", title: "", status: "pk-cover-drive-status",
+              accept: "image/*", mimeTypes: "image/*", progress: "" })}</div>
           <div class="field"><label>اختار المحاضرات اللي في الباقة</label>
             <div id="pk-lectures" class="list" style="max-height:300px;overflow:auto">
               <p style="color:var(--muted)">اختار الكورس الأول لعرض محاضراته.</p></div></div>
@@ -3841,16 +3858,21 @@ async function openEditContent(kind, id) {
       ${item.provider === "youtube" ? `<div class="field"><label>رابط يوتيوب</label>
         <input id="ec-youtube" type="url" dir="ltr" style="text-align:left"
           value="https://youtu.be/${esc(item.youtubeId || "")}"></div>` : ""}
-      ${item.provider === "drive" ? `<div class="field"><label>رابط جوجل درايف</label>
+      <div class="field"><label>رابط جوجل درايف (ارفع من هنا أو اختر من درايف أو الصق رابط — لو مليته المحاضرة هتشتغل من درايف)</label>
         <input id="ec-drive" type="url" dir="ltr" style="text-align:left"
-          value="${esc(item.driveUrl || "")}"></div>` : ""}`
+          value="${esc(item.driveUrl || "")}" placeholder="مثال: https://drive.google.com/file/d/XXXX/view">
+        ${driveButtons({ target: "ec-drive", title: "ec-title", status: "ec-drive-status",
+          accept: "video/*,audio/*", mimeTypes: "video/*,audio/*", progress: "" })}</div>`
     : kind === "files" ? `
       <div class="field"><label>التصنيف</label>
         <select id="ec-category">${["ملخص", "محاضرة مكتوبة", "أسئلة", "جداول", "أخرى"]
           .map((c) => `<option ${item.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
-      ${item.provider === "drive" || item.driveUrl ? `<div class="field"><label>رابط جوجل درايف</label>
+      <div class="field"><label>رابط جوجل درايف (ارفع من هنا أو اختر من درايف أو الصق رابط — لو مليته الملف هيتفتح من درايف)</label>
         <input id="ec-drive" type="url" dir="ltr" style="text-align:left"
-          value="${esc(item.driveUrl || "")}"></div>` : ""}
+          value="${esc(item.driveUrl || "")}" placeholder="مثال: https://drive.google.com/file/d/XXXX/view">
+        ${driveButtons({ target: "ec-drive", title: "ec-title", status: "ec-drive-status",
+          accept: item.category === "ملخص" ? "application/pdf,.pdf" : "",
+          mimeTypes: item.category === "ملخص" ? "application/pdf" : "", progress: "" })}</div>
       <div class="field"><label>محتوى نصي (اختياري)</label>
         <textarea id="ec-rich" rows="4">${esc(item.richContent || "")}</textarea></div>`
     : `
@@ -3880,6 +3902,7 @@ async function openEditContent(kind, id) {
         </select></div>
       <button class="btn btn-gold" type="submit" style="width:100%">💾 حفظ التعديلات</button>
     </form>`, true);
+  bindDriveButtons();
   $("edit-content-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const patch = {
@@ -3899,16 +3922,17 @@ async function openEditContent(kind, id) {
         if (!youtubeId) { toast("⚠️ رابط يوتيوب غير صحيح"); return; }
         patch.youtubeId = youtubeId;
       }
-      if ($("ec-drive")) {
+      if ($("ec-drive")?.value.trim()) {
         const driveUrl = $("ec-drive").value.trim();
         const driveId = extractDriveId(driveUrl);
         if (!driveId) { toast("⚠️ رابط درايف غير صحيح"); return; }
         patch.driveUrl = driveUrl; patch.driveId = driveId;
+        patch.provider = "drive"; patch.youtubeId = "";
       }
     } else if (kind === "files") {
       patch.category = $("ec-category").value;
       patch.richContent = $("ec-rich").value.trim();
-      if ($("ec-drive")) {
+      if ($("ec-drive")?.value.trim()) {
         const driveUrl = $("ec-drive").value.trim();
         const driveId = extractDriveId(driveUrl);
         if (!driveId) { toast("⚠️ رابط درايف غير صحيح"); return; }
@@ -3973,6 +3997,10 @@ async function openCourseManage(courseId) {
         <div class="field"><label>🖼️ تغيير صورة الغلاف (اختياري)</label>
           <input id="mc-cover" type="file" accept="image/*"></div>
       </div>
+      <div class="field"><label>أو غلاف من جوجل درايف (ارفع من هنا أو الصق رابط — لو مليته هو اللي هيتستخدم)</label>
+        <input id="mc-cover-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+        ${driveButtons({ target: "mc-cover-drive", title: "", status: "mc-cover-drive-status",
+          accept: "image/*", mimeTypes: "image/*", progress: "" })}</div>
       ${c.coverImage ? `<div style="margin-bottom:10px"><img loading="lazy" decoding="async" src="${c.coverImage}" alt="الغلاف الحالي" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px;border:1px solid var(--line)"><div style="color:var(--muted);font-size:.82rem;margin-top:4px">الغلاف الحالي — اختار صورة جديدة فوق لتغييره.</div></div>` : ""}
       <button class="btn btn-gold" type="submit">💾 حفظ التعديلات</button>
     </form>
@@ -3986,11 +4014,13 @@ async function openCourseManage(courseId) {
     ${!content.lectures.length && !content.files.length && !content.quizzes.length
       ? `<div class="empty">لا يوجد محتوى في هذا الكورس بعد.</div>` : ""}`,
     true);
+  bindDriveButtons();
   $("manage-course-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const { doc, updateDoc, serverTimestamp } = fb.api.fs;
     try {
-      const coverImage = await readImageDataUrl("mc-cover", 900, 0.8);
+      const coverImage = driveCoverImage("mc-cover-drive")
+        || await readImageDataUrl("mc-cover", 900, 0.8);
       if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
       const patch = {
         title: $("mc-title").value.trim(), badge: $("mc-badge").value.trim(),
@@ -4044,7 +4074,7 @@ function showUpload(prefix, pct, label) {
 
 /* Google Drive direct upload / Picker buttons (assets/drive-upload.js).
    Uploads go straight to the admin's Drive; the link auto-fills. */
-function driveButtons({ target, title, status, accept, mimeTypes, progress }) {
+function driveButtons({ target, title = "", status, accept = "", mimeTypes = "", progress = "" }) {
   return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
       <button class="btn btn-emerald btn-sm" type="button" data-drive-upload
         data-drive-target="${target}" data-title-target="${title}"
@@ -4059,11 +4089,16 @@ function driveButtons({ target, title, status, accept, mimeTypes, progress }) {
       واللينك هيتملى لوحده. أو «اختر من درايف» لملف موجود أصلًا.</small>`;
 }
 
-function bindAdminForms() {
+/* Idempotent (drive-upload.js marks bound buttons): safe to call again
+ * when a modal with Drive buttons opens after the admin page rendered. */
+function bindDriveButtons() {
   initDriveUpload({
     config: googleDriveConfig, toast, canManageContent, showUpload,
     getLoginHint: () => user?.email || "",
   });
+}
+function bindAdminForms() {
+  bindDriveButtons();
   document.querySelectorAll(".admin-answer-form").forEach((f) => {
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -4102,7 +4137,8 @@ function bindAdminForms() {
       if (!lectureIds.length) { toast("⚠️ اختار محاضرة واحدة على الأقل للباقة"); return; }
       const { collection, addDoc, serverTimestamp } = fb.api.fs;
       try {
-        const coverImage = await readImageDataUrl("pk-cover", 900, 0.8);
+        const coverImage = driveCoverImage("pk-cover-drive")
+          || await readImageDataUrl("pk-cover", 900, 0.8);
         if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
         await addDoc(collection(fb.db, "packages"), {
           courseId: $("pk-course").value, title: $("pk-title").value.trim(),
@@ -4137,7 +4173,8 @@ function bindAdminForms() {
     if (!isAdmin) { toast("⛔ إنشاء الكورسات وإعداداتها للأدمن فقط"); return; }
     const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
     try {
-      const coverImage = await readImageDataUrl("ac-cover", 900, 0.8);
+      const coverImage = driveCoverImage("ac-cover-drive")
+        || await readImageDataUrl("ac-cover", 900, 0.8);
       if (coverImage && coverImage.length > 700000) { toast("⚠️ صورة الغلاف كبيرة — اختار صورة أصغر أو أوضح"); return; }
       const ref = doc(collection(fb.db, "courses"));
       await setDoc(ref, {
