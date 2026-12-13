@@ -18,10 +18,10 @@ export const firebaseConfig = {
 // clientId + apiKey are public identifiers (restrict the API key by
 // HTTP referrer in Google Cloud) — NEVER put a client secret here.
 export const googleDriveConfig = {
-  clientId: "", // OAuth 2.0 Web client ID (…apps.googleusercontent.com)
-  apiKey: "",   // Browser API key restricted to this site + Drive/Picker APIs
+  clientId: "813836729000-tftpeamhr6jl4s2ug9ju3chb2knh4o79.apps.googleusercontent.com", // OAuth 2.0 Web client ID (…apps.googleusercontent.com)
+  apiKey: "AIzaSyDJekZt2KOYxtHGgQWNJOx-7O3fiz46bAc", // Browser API key restricted to this site + Drive/Picker APIs
   appId: "813836729000", // Google Cloud project number (for Picker)
-  folderId: "", // optional: Drive folder ID to upload into ("" = My Drive root)
+  folderId: "" // optional: Drive folder ID to upload into ("" = My Drive root)
 };
 
 export const isFirebaseConfigured = true;
