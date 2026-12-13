@@ -1887,7 +1887,8 @@ async function openFile(file) {
     $("file-area").innerHTML = `
       <iframe class="doc" src="https://drive.google.com/file/d/${esc(id)}/preview" title="${esc(file.title)}"></iframe>
       <div class="lecture-actions">
-        <a class="btn btn-emerald lecture-action lecture-action-primary" href="https://drive.google.com/file/d/${esc(id)}/view" target="_blank" rel="noopener">📁 فتح الملف على جوجل درايف</a>
+        <a class="btn btn-emerald lecture-action lecture-action-primary" href="https://drive.google.com/file/d/${esc(id)}/view" target="_blank" rel="noopener">📁 فتح على جوجل درايف</a>
+        <a class="btn btn-gold lecture-action" href="https://drive.google.com/uc?export=download&id=${esc(id)}" target="_blank" rel="noopener">📥 تحميل PDF</a>
       </div>`;
     return;
   }
@@ -2639,6 +2640,8 @@ async function viewCourse(courseId) {
     // but nothing opens until he subscribes.
     content = await loadCourseContent(course.id).catch(() => content);
   }
+  const summaries = content.files.filter((f) => (f.category || "") === "ملخص");
+  const regularFiles = content.files.filter((f) => (f.category || "") !== "ملخص");
   const pct = courseProgressPct(course.id, content.lectures);
   const packages = await queryDocs("packages",
     [fb.api.fs.where("courseId", "==", course.id)]).catch(() => []);
@@ -2694,13 +2697,21 @@ async function viewCourse(courseId) {
           style="margin-top:14px">🔑 تفعيل بكود</button>
         <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
           data-id="${course.id}" data-course="${course.id}" style="margin-top:14px">💳 اشترك</button></div>`;
-    } else body = content.files.length ? `<div class="list file-list">${content.files.map((f) => `
+    } else body = regularFiles.length ? `<div class="list file-list">${regularFiles.map((f) => `
       <div class="row file-row"><div class="ic">📁</div>
         <div class="meta"><b>${esc(f.title)}</b>
           <span>${esc(f.category || "")}${f.fileName ? ` • ${esc(f.fileName)}` : ""} ${fmtSize(f.sizeBytes)}</span></div>
         <button class="btn btn-emerald btn-sm" data-action="open-file"
           data-course="${course.id}" data-id="${f.id}">فتح الملف</button></div>`).join("")}</div>`
       : `<div class="empty"><span class="big">📁</span>لا توجد ملفات منشورة بعد في هذا الكورس.</div>`;
+  } else if (courseTab === "summaries") {
+    body = summaries.length ? `<div class="list file-list">${summaries.map((f) => `
+      <div class="row file-row"><div class="ic">📝</div>
+        <div class="meta"><b>${esc(f.title)}</b>
+          <span>ملخص PDF${f.description ? ` • ${esc(f.description)}` : ""}</span></div>
+        <button class="btn btn-emerald btn-sm" data-action="open-file"
+          data-course="${course.id}" data-id="${f.id}">عرض الملخص</button></div>`).join("")}</div>`
+      : `<div class="empty"><span class="big">📝</span>لا توجد ملخصات منشورة بعد في هذا الكورس.</div>`;
   } else {
     if (!access) {
       body = `<div class="empty"><span class="big">🔒</span>
@@ -2749,8 +2760,8 @@ async function viewCourse(courseId) {
       <div class="course-progress-head"><b>تقدمك في الكورس</b><span class="progress-pct">${pct}%</span></div>
       <div class="progressbar"><i style="width:${pct}%"></i></div>
       <p style="color:var(--muted);margin-top:8px">${content.lectures.length} محاضرة •
-        ${content.files.length} ملف • ${content.quizzes.length} كويز</p></div>
-    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", content.files.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`
+        ${regularFiles.length} ملف • ${summaries.length} ملخص • ${content.quizzes.length} كويز</p></div>
+    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", regularFiles.length)}${tabBtn("summaries", "📝 ملخصات", summaries.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`
     : `<div class="panel course-progress-panel course-preview-panel" style="margin-bottom:18px">
       <b>👁️ معاينة الكورس</b>
       <p style="color:var(--muted);margin-top:8px;line-height:1.9">
@@ -2761,7 +2772,7 @@ async function viewCourse(courseId) {
         <button class="btn btn-emerald" data-action="pay-subscribe" data-kind="course"
           data-id="${course.id}" data-course="${course.id}">💳 اشترك${course.price ? ` — ${course.price} جنيه` : ""}</button>
       </div></div>
-    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", content.files.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`}
+    <div class="tabs course-tabs">${tabBtn("lectures", "🎬 المحاضرات", content.lectures.length)}${tabBtn("files", "📁 الملفات", regularFiles.length)}${tabBtn("summaries", "📝 ملخصات", summaries.length)}${tabBtn("quizzes", "⚡ الكويزات", content.quizzes.length)}</div>`}
     ${packagesHtml}
     ${body}
   </section>`;
@@ -2880,6 +2891,7 @@ function adminShell(body) {
       ${tab("courses", "📚", "الكورسات", "إنشاء وإدارة الكورسات")}
       ${tab("lectures", "🎬", "رفع محاضرة", "فيديو أو يوتيوب أو درايف")}
       ${tab("files", "📁", "رفع ملف", "ملفات ومذكرات")}
+      ${tab("summaries", "📝", "ملخصات", "ملخصات PDF من درايف")}
       ${tab("quizzes", "⚡", "كويز جديد", "امتحانات وكويزات")}
       ${tab("codes", "🎟️", "أكواد التفعيل", "توليد أكواد الاشتراك")}
       ${tab("packages", "📦", "باقات المحاضرات", "باقات بسعر موحد")}${modTabs}
@@ -3093,6 +3105,28 @@ async function viewAdmin() {
             <div class="uploadbar"><i id="af-progress-bar"></i></div>
           </div>
           <button class="btn btn-emerald" type="submit" style="margin-top:14px">📁 رفع ونشر الملف</button>
+        </form>
+      </div>`);
+  }
+  if (adminTab === "summaries") {
+    return adminShell(`
+      <div class="panel">
+        <h3 style="margin-bottom:8px">📝 إضافة ملخص للكورس</h3>
+        <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
+          ارفع ملف الـPDF على جوجل درايف، شاركه «أي شخص لديه الرابط»، والصق رابطه هنا.
+          الطالب هيشوف الملخص ويحمّله من جوه المنصة في تبويب «ملخصات».</p>
+        <form id="admin-summary-form">
+          <div class="grid2">
+            <div class="field"><label>الكورس</label>
+              <select id="as-course" required>${courseOptions()}</select></div>
+            <div class="field"><label>عنوان الملخص</label>
+              <input id="as-title" required placeholder="مثال: ملخص الشابتر الأول"></div>
+          </div>
+          <div class="field"><label>رابط PDF على جوجل درايف</label>
+            <input id="as-drive" type="url" required placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+            <small style="color:var(--muted)">لازم يكون رابط ملف PDF (مش فولدر) ومشاركًا: أي شخص لديه الرابط.</small></div>
+          <div class="field"><label>وصف (اختياري)</label><textarea id="as-desc" rows="2"></textarea></div>
+          <button class="btn btn-emerald" type="submit" style="margin-top:14px">📝 نشر الملخص</button>
         </form>
       </div>`);
   }
@@ -3782,6 +3816,32 @@ function bindAdminForms() {
       contentCache.delete(courseId);
       await refreshAll(); render();
     } catch (err) { toast(`⚠️ ${err.message || "تعذر رفع الملف"}`); btn.disabled = false; }
+  });
+
+  const summaryForm = $("admin-summary-form");
+  if (summaryForm) summaryForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const courseId = $("as-course").value;
+    const driveUrl = $("as-drive").value.trim();
+    const driveId = extractDriveId(driveUrl);
+    const btn = summaryForm.querySelector("[type=submit]");
+    if (!driveId) { toast("⚠️ حط رابط ملف PDF على جوجل درايف (مش فولدر) وخليه مشاركًا: أي شخص لديه الرابط"); return; }
+    btn.disabled = true;
+    try {
+      const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
+      const ref = doc(collection(fb.db, "files"));
+      await setDoc(ref, {
+        courseId, title: $("as-title").value.trim(), category: "ملخص",
+        description: $("as-desc").value.trim(), richContent: "", published: true,
+        provider: "drive", driveUrl, driveId, objectKey: "",
+        fileName: "", mimeType: "application/pdf", sizeBytes: 0,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await audit("summary_drive", { courseId, fileId: ref.id });
+      toast("📝 تم نشر الملخص في تبويب ملخصات الكورس");
+      contentCache.delete(courseId);
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الملخص"}`); btn.disabled = false; }
   });
 
   const quizForm = $("admin-quiz-form");
