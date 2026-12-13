@@ -270,7 +270,8 @@ let user = null;             // Firebase Auth user
 let profile = null;          // users/{uid} doc
 let isAdmin = false;
 let isOwner = false; // the platform owner (kareememad12007925@gmail.com): supreme, untouchable
-let isModerator = false; // role "moderator": answers questions, views students/payments
+let isModerator = false; // role "moderator": manages course content + Q&A; no roles/settings
+const canManageContent = () => isAdmin || isModerator;
 let adminVerifySent = false;
 let courses = [];            // published (+ all for admin)
 let enrollments = new Map(); // courseId -> enrollment
@@ -443,9 +444,9 @@ async function initFirebase() {
         refreshAll({ fast: true, seq }),
       ]);
       if (seq !== sessionSeq) return;
-      // Roles: the users doc role field (only an admin can set it — see
-      // Firestore rules). Co-admins get full admin powers; moderators get
-      // questions + students/payments view only.
+      // Roles: the users doc role field (only the owner can set it — see
+      // Firestore rules). Co-admins get full admin powers; moderators manage
+      // course content/exams and Q&A, but never roles or platform settings.
       isOwner = u.email === ADMIN_EMAIL && u.emailVerified === true;
       if (isOwner || profile?.role === "admin") isAdmin = true;
       isModerator = !isAdmin && profile?.role === "moderator";
@@ -460,9 +461,10 @@ async function initFirebase() {
       sessionLoading = false; coreReady = true;
       render({ preserveScroll: true });
       loadSecondaryData(seq).catch(() => {});
-      // A co-admin's catalog was fetched published-only while his role was
-      // still being confirmed; top it up with drafts in the background.
-      if (isAdmin && !isOwner) {
+      // A co-admin/moderator catalog was fetched published-only while the
+      // role was still being confirmed; top it up with drafts in background.
+      if ((isAdmin && !isOwner) || isModerator) {
+        contentCache = new Map();
         loadCatalog().then(() => {
           if (seq === sessionSeq) render({ preserveScroll: true });
         }).catch(() => {});
@@ -539,7 +541,7 @@ async function rowsForUids(name, uids) {
 async function loadCatalog() {
   if (!fb) return;
   const { where, orderBy, limit } = fb.api.fs;
-  if (user && isAdmin) {
+  if (user && canManageContent()) {
     courses = await queryDocs("courses", [limit(PAGE.courses)]);
   } else if (user) {
     courses = await queryDocs("courses",
@@ -625,8 +627,10 @@ async function loadCourseContent(courseId) {
   const hit = contentCache.get(courseId);
   if (hit && Date.now() - (hit._at || 0) < 30000) return hit;
   const { where, orderBy, limit } = fb.api.fs;
-  const part = (name) => queryDocs(name, [where("courseId", "==", courseId),
-    where("published", "==", true), limit(PAGE.contentPerCourse)])
+  const part = (name) => queryDocs(name, canManageContent()
+    ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)]
+    : [where("courseId", "==", courseId),
+       where("published", "==", true), limit(PAGE.contentPerCourse)])
     .then((rows) => rows.sort((a,b)=>tsMs(a.createdAt)-tsMs(b.createdAt)))
     .catch(() => []);
   const [lectures, files, quizzes] = await Promise.all(
@@ -638,7 +642,7 @@ async function loadCourseContent(courseId) {
 
 const courseById = (id) => courses.find((c) => c.id === id);
 const hasAccess = (course) => !!course &&
-  (isAdmin || enrollments.has(course.id) || course.accessType === "open");
+  (canManageContent() || enrollments.has(course.id) || course.accessType === "open");
 // Per-lecture access: whole course, its chapter, or this lecture alone.
 const hasLectureAccess = (lecture, course) => !!lecture && !!course &&
   (hasAccess(course)
@@ -864,7 +868,7 @@ async function syncLeaderboard() {
   // The admin is NOT a student: he never appears in the leaderboard,
   // and previewing a lecture/quiz never earns him points. Remove any
   // leaderboard doc created for him before this rule existed.
-  if (isAdmin) {
+  if (canManageContent()) {
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, "leaderboard", user.uid)).catch(() => {});
     return;
@@ -885,7 +889,7 @@ async function loadLeaderboard() {
   leaderboardRows = await queryDocs("leaderboard",
     [orderBy("points", "desc"), limit(50)]).catch(() => []);
   // Never show the admin in the ranking, even if an old doc remains.
-  if (isAdmin) leaderboardRows = leaderboardRows.filter((r) => r.uid !== user.uid);
+  if (canManageContent()) leaderboardRows = leaderboardRows.filter((r) => r.uid !== user.uid);
 }
 
 /* ---------------- lecture Q&A (anonymous) ---------------- */
@@ -905,7 +909,7 @@ async function loadLectureQuestions(lectureId) {
 function openLectureQuestions(lecture) {
   loadLectureQuestions(lecture.id).then(async (rows) => {
     const visible = rows.filter((q) =>
-      q.status === "answered" || q.uid === user.uid || isAdmin);
+      q.status === "answered" || q.uid === user.uid || canManageContent());
     openModal(`
       <h2>💬 أسئلة ومناقشة — ${esc(lecture.title)}</h2>
       <p style="color:var(--muted);margin:8px 0 18px;line-height:1.9">
@@ -988,7 +992,7 @@ function openStudentExams(uid, name) {
 }
 
 async function openAttemptReview(attemptId) {
-  if (!isAdmin) { toast("⛔ مراجعة الإجابات للأدمن فقط"); return; }
+  if (!canManageContent()) { toast("⛔ مراجعة الإجابات للأدمن أو المشرف فقط"); return; }
   const { doc, getDoc } = fb.api.fs;
   const snap = await getDoc(doc(fb.db, "quizAttempts", attemptId));
   if (!snap.exists()) { toast("⚠️ المحاولة غير موجودة"); return; }
@@ -1040,6 +1044,7 @@ async function openAttemptReview(attemptId) {
 }
 
 async function toggleAttemptAnswer(attemptId, qIndex, cur) {
+  if (!canManageContent()) { toast("⛔ تعديل التصحيح للأدمن أو المشرف فقط"); return; }
   const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
   const snap = await getDoc(doc(fb.db, "quizAttempts", attemptId));
   if (!snap.exists()) return;
@@ -1111,6 +1116,7 @@ async function openStudentProgress(uid, name) {
  * Clearing the link on a link-only quiz leaves it with no questions —
  * the admin is warned and can delete it instead. */
 async function openEditQuizExternal(quizId) {
+  if (!canManageContent()) { toast("⛔ تعديل الامتحانات للأدمن أو المشرف فقط"); return; }
   const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
   const snap = await getDoc(doc(fb.db, "quizzes", quizId));
   if (!snap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
@@ -1160,6 +1166,7 @@ async function openEditQuizExternal(quizId) {
   });
 }
 async function openEditQuizAnswers(quizId) {
+  if (!canManageContent()) { toast("⛔ تعديل الامتحانات للأدمن أو المشرف فقط"); return; }
   const { doc, getDoc } = fb.api.fs;
   const snap = await getDoc(doc(fb.db, "quizzes", quizId));
   if (!snap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
@@ -1181,18 +1188,20 @@ async function openEditQuizAnswers(quizId) {
   document.getElementById("edit-quiz-answers-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const correctAnswers = [...document.querySelectorAll(".eqa-correct")].map((s) => Number(s.value));
-    const { doc, updateDoc, serverTimestamp } = fb.api.fs;
+    const { doc, updateDoc, setDoc, serverTimestamp } = fb.api.fs;
     const answerHashes = [];
     for (let i = 0; i < correctAnswers.length; i++) {
       answerHashes.push(await sha256Hex(`${quiz.answerSalt}:${quiz.id}:${i}:${correctAnswers[i]}`));
     }
     await updateDoc(doc(fb.db, "quizzes", quiz.id), { correctAnswers, answerHashes, updatedAt: serverTimestamp() });
+    await setDoc(doc(fb.db, "quizAnswerKeys", quiz.id),
+      { correctAnswers, updatedAt: serverTimestamp() }, { merge: true });
     toast("✅ تم حفظ الإجابات الجديدة — اضغط إعادة تصحيح لتطبيقها على كل المحاولات");
   });
 }
 
 async function regradeQuiz(quizId) {
-  if (!isAdmin) { toast("⛔ إعادة التصحيح للأدمن فقط"); return; }
+  if (!canManageContent()) { toast("⛔ إعادة التصحيح للأدمن أو المشرف فقط"); return; }
   const { doc, getDoc, updateDoc, serverTimestamp, where } = fb.api.fs;
   const qSnap = await getDoc(doc(fb.db, "quizzes", quizId));
   if (!qSnap.exists()) { toast("⚠️ الكويز غير موجود"); return; }
@@ -1221,6 +1230,7 @@ async function regradeQuiz(quizId) {
 }
 
 async function adminEnrollStudent(studentUid, courseId) {
+  if (!isAdmin) { toast("⛔ تفعيل الكورسات للطلاب للأدمن فقط"); return; }
   const { doc, setDoc, serverTimestamp } = fb.api.fs;
   await setDoc(doc(fb.db, "enrollments", `${studentUid}_${courseId}`), {
     uid: studentUid, courseId, status: "active", source: "admin_granted",
@@ -1905,7 +1915,7 @@ async function writeProgress(lecture, video) {
 function saveProgress(lecture, video, flush = false) {
   // Admin preview must NOT create progress: the admin is not a student
   // and must never show up in "completed lectures" or the leaderboard.
-  if (isAdmin) return;
+  if (canManageContent()) return;
   if (!lecture || !video?.duration) return;
   const st = progressState.get(lecture.id) || { lastWriteAt: 0, lastPos: -999, maxPercent: 0 };
   progressState.set(lecture.id, st);
@@ -1966,7 +1976,7 @@ async function openLecture(lecture) {
         allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
       <p style="color:var(--muted);font-size:.9em;margin:8px 0 0">لو ظهرت رسالة طلب إذن أو الفيديو مشتغلش: الملف لازم يكون مشاركًا «أي شخص لديه الرابط» على درايف — أو افتحه من الزرار تحت.</p>
       <div class="lecture-actions">
-        ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+        ${canManageContent() ? `<span class="lecture-action lecture-action-status">🛡️ معاينة فريق المنصة — لا تُحفظ كتقدم</span>`
           : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
           : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
         <a class="lecture-action lecture-action-secondary" href="https://drive.google.com/file/d/${esc(did)}/view" target="_blank" rel="noopener"><span class="la-ic">▶</span> مشتغلش؟ افتحه على جوجل درايف</a>
@@ -1995,7 +2005,7 @@ async function openLecture(lecture) {
       </div>
       <p style="color:var(--muted);font-size:.9em;margin:8px 0 0">لو ظهر «الفيديو غير متاح»: الفيديو لازم يكون «غير مدرج» (Unlisted) مش «خاص» على يوتيوب — أو افتحه من الزرار تحت.</p>
       <div class="lecture-actions">
-        ${isAdmin ? `<span class="lecture-action lecture-action-status">👑 معاينة أدمن — لا تُحفظ كتقدم</span>`
+        ${canManageContent() ? `<span class="lecture-action lecture-action-status">🛡️ معاينة فريق المنصة — لا تُحفظ كتقدم</span>`
           : done ? `<span class="lecture-action lecture-action-done">✅ مكتملة — أحسنت، تقدمك محفوظ</span>`
           : `<button class="btn btn-emerald lecture-action lecture-action-primary" data-action="yt-complete" data-id="${lecture.id}"><span class="la-ic">✓</span> سجّل إني شاهدت المحاضرة</button>`}
         <a class="lecture-action lecture-action-secondary" href="https://www.youtube.com/watch?v=${esc(youtubeId0)}" target="_blank" rel="noopener"><span class="la-ic">▶</span> مشتغلش؟ افتحه على يوتيوب</a>
@@ -2101,7 +2111,7 @@ async function openLecture(lecture) {
 // Record that this student opened a file, so the admin can follow up
 // per student (files he opened, when). Admin previews are never recorded.
 async function recordFileView(file) {
-  if (!fb || !user || isAdmin || !file?.id) return;
+  if (!fb || !user || canManageContent() || !file?.id) return;
   const { doc, setDoc, serverTimestamp } = fb.api.fs;
   await setDoc(doc(fb.db, "fileViews", `${user.uid}_${file.id}`), {
     uid: user.uid, courseId: file.courseId || "", fileId: file.id,
@@ -2118,7 +2128,7 @@ async function openFile(file) {
   // Google Drive file: preview inside the platform, or open directly in Drive.
   if (file.driveId || file.driveUrl) {
     const course = courseById(file.courseId);
-    if (!isAdmin && !hasAccess(course)) {
+    if (!canManageContent() && !hasAccess(course)) {
       $("file-area").innerHTML = `<div class="notice">🔒 هذا الملف غير مفعّل عندك — اشترك في الكورس أولاً.</div>`;
       return;
     }
@@ -2290,7 +2300,7 @@ function openExternalExam(quiz) {
     </div></div>`, true);
 }
 async function markExternalExamDone(courseId, quizId, title = "") {
-  if (isAdmin) { toast("👑 معاينة أدمن — الإنهاء لم يُحفظ، لأنك لست طالباً"); return; }
+  if (canManageContent()) { toast("🛡️ معاينة فريق المنصة — الإنهاء لم يُحفظ"); return; }
   if (!user) { toast("⚠️ سجّل دخولك أولاً"); return; }
   const { doc, setDoc, serverTimestamp } = fb.api.fs;
   const lectureId = `quiz_${quizId}`;
@@ -2317,7 +2327,7 @@ async function openQuiz(quiz) {
   // Max attempts: new quizzes default to 1 (set in the admin form); old
   // quizzes without the field stay unlimited so nothing already published breaks.
   const maxAttempts = quiz.maxAttempts ?? 0;
-  if (!isAdmin && maxAttempts > 0) {
+  if (!canManageContent() && maxAttempts > 0) {
     const used = attempts.filter((a) => a.quizId === quiz.id).length;
     if (used >= maxAttempts) {
       toast(`⚠️ استنفدت محاولات هذا الكويز (${used}/${maxAttempts}) — تواصل مع الأدمن`);
@@ -2422,12 +2432,12 @@ async function submitQuiz(auto = false) {
     }
     const total = answers.length;
     const percent = total ? Math.round((score / total) * 100) : 0;
-    // Admin preview: show the result locally only. Never save an attempt
-    // or points for the admin — he is not a student.
-    if (isAdmin) {
+    // Staff preview: show the result locally only. Never save an attempt
+    // or points for an admin/moderator — they are not students here.
+    if (canManageContent()) {
       renderQuizRunner({ score, total, percent, correct, explanations: [],
         finalOnly: quiz.isFinal });
-      toast("👑 معاينة أدمن — النتيجة لم تُحفظ، لأنك لست طالباً");
+      toast("🛡️ معاينة فريق المنصة — النتيجة لم تُحفظ");
       return;
     }
     const { collection, addDoc, serverTimestamp } = fb.api.fs;
@@ -2499,10 +2509,10 @@ function courseCard(course) {
     <div class="cbody">
     ${course.accessType === "open"
       ? `<span class="badge open">مفتوح للجميع</span>`
-      : enrolled || isAdmin
-        ? `<span class="badge teal">✅ مفعّل على حسابك</span>`
+      : enrolled || canManageContent()
+        ? `<span class="badge teal">${isModerator ? "🛡️ صلاحية مشرف" : "✅ مفعّل على حسابك"}</span>`
         : `<span class="badge lock">🔒 بكود تفعيل</span>`}
-    ${isAdmin && course.published !== true ? `<span class="badge lock">غير منشور</span>` : ""}
+    ${canManageContent() && course.published !== true ? `<span class="badge lock">غير منشور</span>` : ""}
     <h3>${esc(course.title)}</h3>
     <p class="clamp">${esc(course.description || "")}</p>
     <div class="card-meta">
@@ -2819,7 +2829,7 @@ function warmDashboardContent(myCourses) {
 }
 async function viewDashboard() {
   if (sessionLoading && !coreReady) return dashboardShellHTML();
-  const myCourses = courses.filter((c) => enrollments.has(c.id) || isAdmin);
+  const myCourses = courses.filter((c) => enrollments.has(c.id) || canManageContent());
   const continueRows = [...progress.values()]
     .filter((p) => !p.completed && p.positionSeconds > 5)
     .sort((a, b) => tsMs(b.updatedAt) - tsMs(a.updatedAt)).slice(0, 5);
@@ -2843,14 +2853,14 @@ async function viewDashboard() {
   <section class="section student-shell student-welcome" style="margin-top:26px">
     <h2>🎓 أهلاً، <span class="accent">${esc(profile?.name || user.email)}</span></h2>
     <p class="sub">${esc(user.email)}${profile?.acuId ? ` • الرقم الجامعي: ${esc(profile.acuId)}` : ""}
-      ${isAdmin ? " • 👑 أدمن المنصة" : ""}</p>
+      ${isAdmin ? " • 👑 أدمن المنصة" : isModerator ? " • 🛡️ مشرف محتوى" : ""}</p>
     <p style="margin:6px 0 14px">${pushButton()}</p>
-    ${isAdmin
+    ${canManageContent()
       ? `<div class="stats student-stats">
           <div class="stat"><b>${courses.length}</b><span>كورس في المنصة</span></div>
-          <div class="stat"><b>👑</b><span>أدمن المنصة — هذه الكورسات كورساتك، لا "مفعّلة عندك"</span></div>
+          <div class="stat"><b>${isAdmin ? "👑" : "🛡️"}</b><span>${isAdmin ? "أدمن المنصة" : "مشرف محتوى"} — تقدر تضيف وتعدّل محتوى الكورسات والامتحانات</span></div>
         </div>
-        <p class="sub">أنت الأدمن: افتح أي كورس أو محاضرة أو كويز للمعاينة في أي وقت،
+        <p class="sub">افتح أي كورس أو محاضرة أو كويز للمعاينة في أي وقت،
           ومعاينتك لا تُحفظ كتقدم ولا تظهر في ترتيب المتفوقين.</p>`
       : `<div class="stats student-stats">
           <div class="stat"><b>${myCourses.length}</b><span>كورس مفعّل</span></div>
@@ -2911,7 +2921,7 @@ async function viewCourse(courseId) {
   let content = { lectures: [], files: [], quizzes: [] };
   if (access) {
     if (isAdmin) await ensureAdminEnrollment(course.id);
-    if (course.accessType === "open" && !enrollments.has(course.id) && !isAdmin) {
+    if (course.accessType === "open" && !enrollments.has(course.id) && !canManageContent()) {
       await enrollOpenCourse(course).catch(() => {});
     }
     content = await loadCourseContent(course.id).catch(() => content);
@@ -3005,7 +3015,7 @@ async function viewCourse(courseId) {
       const mine = attempts.filter((a) => a.quizId === q.id);
       const best = mine.length ? Math.max(...mine.map((a) => a.percent || 0)) : null;
       const maxAttempts = q.maxAttempts ?? 0;
-      const exhausted = !isAdmin && maxAttempts > 0 && mine.length >= maxAttempts;
+      const exhausted = !canManageContent() && maxAttempts > 0 && mine.length >= maxAttempts;
       const hasQuestions = (q.questions || []).length > 0;
       const extDone = q.externalUrl ? externalExamDone(q) : false;
       const extLabel = q.externalProvider === "google_forms" ? "امتحان Google Forms" : "امتحان خارجي";
@@ -3155,20 +3165,26 @@ function adminShell(body) {
     class="admin-nav-card ${adminTab === id ? "active" : ""}" aria-pressed="${adminTab === id}">
     <span class="admin-nav-ic">${icon}</span>
     <span class="admin-nav-meta"><b>${label}</b><small>${desc}</small></span></button>`;
-  // Moderators see only students / questions / payments (view + answer).
-  const modTabs = `${tab("students", "🎓", "الطلاب", "عرض ومتابعة الطلاب")}
-    ${tab("questions", "💬", "أسئلة الطلاب", "الرد على الأسئلة")}
-    ${tab("payments", "💳", "طلبات الدفع", "مراجعة التحويلات")}`;
-  const allTabs = `${tab("stats", "📊", "إحصائيات", "نظرة عامة على المنصة")}
-      ${tab("courses", "📚", "الكورسات", "إنشاء وإدارة الكورسات")}
-      ${tab("lectures", "🎬", "رفع محاضرة", "فيديو أو يوتيوب أو درايف")}
+  // Moderators manage course content/exams + Q&A and view students/payments.
+  // No stats, courses/settings, codes, packages or notifications tabs.
+  const contentTabs = `${tab("lectures", "🎬", "رفع محاضرة", "فيديو أو يوتيوب أو درايف")}
       ${tab("files", "📁", "رفع ملف", "ملفات ومذكرات")}
       ${tab("summaries", "📝", "ملخصات", "ملخصات PDF من درايف")}
       ${tab("quizzes", "⚡", "كويز جديد", "امتحانات وكويزات")}
-      ${tab("codes", "🎟️", "أكواد التفعيل", "توليد أكواد الاشتراك")}
-      ${tab("packages", "📦", "باقات المحاضرات", "باقات بسعر موحد")}${modTabs}
-      ${tab("notifications", "🔔", "إشعار جديد", "إعلانات للطلاب")}
       ${tab("content", "🗂️", "إدارة المحتوى", "تعديل وحذف المحتوى")}`;
+  const modTabs = `${contentTabs}
+    ${tab("students", "🎓", "الطلاب", "عرض ومتابعة الطلاب")}
+    ${tab("questions", "💬", "أسئلة الطلاب", "الرد على الأسئلة")}
+    ${tab("payments", "💳", "طلبات الدفع", "عرض فقط — الموافقة للأدمن")}`;
+  const allTabs = `${tab("stats", "📊", "إحصائيات", "نظرة عامة على المنصة")}
+      ${tab("courses", "📚", "الكورسات", "إنشاء وإدارة الكورسات")}
+      ${contentTabs}
+      ${tab("codes", "🎟️", "أكواد التفعيل", "توليد أكواد الاشتراك")}
+      ${tab("packages", "📦", "باقات المحاضرات", "باقات بسعر موحد")}
+      ${tab("students", "🎓", "الطلاب", "عرض ومتابعة الطلاب")}
+      ${tab("questions", "💬", "أسئلة الطلاب", "الرد على الأسئلة")}
+      ${tab("payments", "💳", "طلبات الدفع", "مراجعة التحويلات")}
+      ${tab("notifications", "🔔", "إشعار جديد", "إعلانات للطلاب")}`;
   return `
   <section class="section admin-shell" style="margin-top:26px">
     <div class="admin-head">
@@ -3177,12 +3193,12 @@ function adminShell(body) {
         <h2>${isAdmin ? "لوحة" : "لوحة"} <span class="accent">${isAdmin ? "الأدمن" : "الإشراف"}</span></h2>
         <p class="sub">${isAdmin
           ? "تحكم كامل: كورسات، رفع محاضرات وملفات داخل المنصة، كويزات، أكواد تفعيل، طلاب وإشعارات."
-          : "صلاحياتك كمشرّف: الرد على أسئلة الطلاب، وعرض الطلاب وطلبات الدفع (بدون تعديل أو موافقة)."}</p>
+          : "صلاحياتك كمشرف: إضافة وتعديل محاضرات وملخصات وملفات وكويزات وامتحانات الكورسات، والرد على الأسئلة وعرض الطلاب والمدفوعات. تغيير الأدوار والإعدادات والأكواد والموافقة على الدفع للأدمن فقط."}</p>
       </div>
       <div class="admin-head-actions">${pushButton()}</div>
     </div>
-    ${isAdmin && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ${MEDIA_SETUP_MSG}
-      إنشاء الكورسات والكويزات والأكواد شغال دلوقتي عادي.</div>` : ""}
+    ${canManageContent() && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ${MEDIA_SETUP_MSG}
+      إضافة المحاضرات بروابط يوتيوب/درايف والملخصات والكويزات شغالة دلوقتي عادي.</div>` : ""}
     <nav class="admin-nav-grid" aria-label="أقسام لوحة التحكم">
       ${isAdmin ? allTabs : modTabs}
     </nav>
@@ -3199,8 +3215,10 @@ async function viewAdmin() {
            <br><button class="btn btn-gold" data-action="resend-verify" style="margin-top:12px">إعادة إرسال رابط التأكيد</button>`
         : ""}</div>`;
   }
-  // Moderators are limited to students / questions / payments.
-  if (isModerator && !["students", "questions", "payments"].includes(adminTab)) adminTab = "questions";
+  // Moderators: content/exams + students/questions/payments only. Direct
+  // tab manipulation cannot reach stats/courses/codes/packages/notifications.
+  if (isModerator && !["lectures", "files", "summaries", "quizzes", "content",
+      "students", "questions", "payments"].includes(adminTab)) adminTab = "lectures";
   if (adminTab === "stats") {
     if (!platformCounts || Date.now() - platformCountsAt > 10000) await loadPlatformCounts();
     const c = platformCounts || {};
@@ -3540,15 +3558,15 @@ async function viewAdmin() {
               ? s.attempts.slice(0, 5).map((a) =>
                   `${esc(a.quizTitle || "كويز")}: ${a.score}/${a.total} (${a.percent}%)`).join("، ")
               : "—"}</p>
-          ${isAdmin ? `<div class="foot">
-            <button class="btn btn-gold" data-action="admin-enroll"
-              data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">🎓 تفعيل كورس لهذا الطالب</button>
+          ${canManageContent() ? `<div class="foot">
+            ${isAdmin ? `<button class="btn btn-gold" data-action="admin-enroll"
+              data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">🎓 تفعيل كورس لهذا الطالب</button>` : ""}
             <button class="btn btn-emerald" data-action="student-progress"
               data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">📊 متابعة كاملة</button>
             <button class="btn btn-ghost" data-action="student-exams"
               data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">📝 امتحاناته وإجاباته</button>
           </div>
-          <div class="foot" style="margin-top:8px">
+          ${isAdmin ? `<div class="foot" style="margin-top:8px">
             ${s.disabled
               ? (isOwner ? `<button class="btn btn-emerald btn-sm" data-action="restore-user" data-uid="${esc(s.id)}">✅ إعادة تفعيل الحساب</button>` : "")
               : `${isOwner ? `${s.role !== "admin" ? `<button class="btn btn-gold btn-sm" data-action="set-role" data-uid="${esc(s.id)}" data-role="admin">👑 اجعله أدمن</button>` : ""}
@@ -3556,7 +3574,7 @@ async function viewAdmin() {
                  ${s.role !== "student" ? `<button class="btn btn-ghost btn-sm" data-action="set-role" data-uid="${esc(s.id)}" data-role="student">🎓 ارجعه طالب</button>` : ""}` : ""}
                  ${(isOwner || s.role === "student") ? `<button class="btn btn-ghost btn-sm" data-action="suspend-user" data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">⏸️ تعطيل الحساب</button>
                  <button class="btn btn-danger btn-sm" data-action="delete-user" data-uid="${esc(s.id)}" data-name="${esc(s.name || s.email || "")}">🗑️ حذف الحساب</button>` : ""}`}
-          </div>` : ""}
+          </div>` : ""}` : ""}
         </article>`).join("")
           || `<div class="empty"><span class="big">🎓</span>لا يوجد طلاب مطابقون.</div>`}
       </div>
@@ -3700,7 +3718,9 @@ async function viewAdmin() {
         ({ lectures: [], files: [], quizzes: [] }));
       const row = (icon, item, kind) => `<div class="row"><div class="ic">${icon}</div>
         <div class="meta"><b>${esc(item.title)}</b>
-          <span>${esc(c.title)}${item.objectKey ? " • مرفوع داخل المنصة" : ""}</span></div>
+          <span>${esc(c.title)}${item.published ? " • منشور" : " • مسودة"}${item.objectKey ? " • مرفوع داخل المنصة" : ""}</span></div>
+        <button class="btn btn-gold btn-sm" data-action="edit-content"
+          data-kind="${kind}" data-id="${item.id}" data-course="${c.id}">✏️ تعديل</button>
         <button class="btn btn-danger btn-sm" data-action="delete-content"
           data-kind="${kind}" data-id="${item.id}" data-course="${c.id}"
           data-key="${esc(item.objectKey || "")}">حذف</button></div>`;
@@ -3709,7 +3729,9 @@ async function viewAdmin() {
           ${content.lectures.map((l) => row("🎬", l, "lectures")).join("")}
           ${content.files.map((f) => row("📁", f, "files")).join("")}
           ${content.quizzes.map((q) => `<div class="row"><div class="ic">${(q.questions || []).length ? "⚡" : "🔗"}</div>
-            <div class="meta"><b>${esc(q.title)}</b><span>${esc(c.title)}${q.externalUrl ? " • 🔗 امتحان خارجي" : ""}</span></div>
+            <div class="meta"><b>${esc(q.title)}</b><span>${esc(c.title)}${q.published ? " • منشور" : " • مسودة"}${q.externalUrl ? " • 🔗 امتحان خارجي" : ""}</span></div>
+            <button class="btn btn-gold btn-sm" data-action="edit-content"
+              data-kind="quizzes" data-id="${q.id}" data-course="${c.id}">✏️ تعديل</button>
             ${(q.questions || []).length ? `<button class="btn btn-gold btn-sm" data-action="edit-quiz-answers"
               data-id="${q.id}" data-course="${c.id}">✏️ الإجابات</button>` : ""}
             <button class="btn btn-ghost btn-sm" data-action="edit-quiz-external"
@@ -3720,7 +3742,7 @@ async function viewAdmin() {
             ? `<div class="empty">لا يوجد محتوى بعد.</div>` : ""}
         </div>`);
     }
-    return adminShell(blocks.join("") || `<div class="empty">أنشئ كورس أولاً.</div>`);
+    return adminShell(blocks.join("") || `<div class="empty">${isAdmin ? "أنشئ كورس أولاً." : "لا توجد كورسات بعد — الأدمن ينشئ الكورس أولاً."}</div>`);
   }
   return adminShell("");
 }
@@ -3729,6 +3751,7 @@ async function viewAdmin() {
  * activate any course for him — no activation code needed. Codes stay
  * available as the other way to enroll. */
 function openAdminEnroll(studentUid, studentName) {
+  if (!isAdmin) { toast("⛔ تفعيل الكورسات للطلاب للأدمن فقط"); return; }
   if (!courses.length) { toast("⚠️ أنشئ كورساً أولاً"); return; }
   const enrolledIds = new Set(
     (studentsPage.rows.find((s) => s.id === studentUid)?.enrolled || []).map((e) => e.courseId));
@@ -3753,8 +3776,130 @@ function openAdminEnroll(studentUid, studentName) {
     </div>`);
 }
 
+
+/* Edit existing course content (admin + moderator). Course settings,
+ * prices/access of the course itself, roles and platform settings stay
+ * admin-only; this only edits a lecture/file/summary/quiz document. */
+async function openEditContent(kind, id) {
+  if (!canManageContent()) { toast("⛔ تعديل المحتوى للأدمن أو المشرف فقط"); return; }
+  if (!["lectures", "files", "quizzes"].includes(kind)) return;
+  const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
+  const snap = await getDoc(doc(fb.db, kind, id)).catch(() => null);
+  if (!snap?.exists()) { toast("⚠️ العنصر غير موجود"); return; }
+  const item = { id: snap.id, ...snap.data() };
+  const label = kind === "lectures" ? "محاضرة" : kind === "files"
+    ? (item.category === "ملخص" ? "ملخص" : "ملف") : "كويز / امتحان";
+  const extra = kind === "lectures" ? `
+      <div class="grid2">
+        <div class="field"><label>الفصل / الشابتر</label>
+          <input id="ec-chapter" value="${esc(item.chapter || "")}"></div>
+        <div class="field"><label>المدة (نص للعرض)</label>
+          <input id="ec-duration" value="${esc(item.duration || "")}"></div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>سعر المحاضرة منفردة (جنيه)</label>
+          <input id="ec-price" type="number" min="0" value="${item.price || 0}"></div>
+        <div class="field"><label>سعر الفصل كاملاً (جنيه)</label>
+          <input id="ec-chapter-price" type="number" min="0" value="${item.chapterPrice || 0}"></div>
+      </div>
+      ${item.provider === "youtube" ? `<div class="field"><label>رابط يوتيوب</label>
+        <input id="ec-youtube" type="url" dir="ltr" style="text-align:left"
+          value="https://youtu.be/${esc(item.youtubeId || "")}"></div>` : ""}
+      ${item.provider === "drive" ? `<div class="field"><label>رابط جوجل درايف</label>
+        <input id="ec-drive" type="url" dir="ltr" style="text-align:left"
+          value="${esc(item.driveUrl || "")}"></div>` : ""}`
+    : kind === "files" ? `
+      <div class="field"><label>التصنيف</label>
+        <select id="ec-category">${["ملخص", "محاضرة مكتوبة", "أسئلة", "جداول", "أخرى"]
+          .map((c) => `<option ${item.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+      ${item.provider === "drive" || item.driveUrl ? `<div class="field"><label>رابط جوجل درايف</label>
+        <input id="ec-drive" type="url" dir="ltr" style="text-align:left"
+          value="${esc(item.driveUrl || "")}"></div>` : ""}
+      <div class="field"><label>محتوى نصي (اختياري)</label>
+        <textarea id="ec-rich" rows="4">${esc(item.richContent || "")}</textarea></div>`
+    : `
+      <div class="grid2">
+        <div class="field"><label>المدة بالدقائق (0 = بدون مؤقت)</label>
+          <input id="ec-duration" type="number" min="0" max="600" value="${item.duration || 0}"></div>
+        <div class="field"><label>نسبة النجاح %</label>
+          <input id="ec-pass" type="number" min="1" max="100" value="${item.passScore || 60}"></div>
+      </div>
+      <div class="field"><label>عدد المحاولات (0 = غير محدود)</label>
+        <input id="ec-max-attempts" type="number" min="0" max="10" value="${item.maxAttempts ?? 0}"></div>
+      <div class="field"><label style="display:flex;gap:10px;align-items:center">
+        <input id="ec-final" type="checkbox" style="width:auto" ${item.isFinal ? "checked" : ""}>
+        🏆 امتحان نهائي</label></div>`;
+  openModal(`
+    <h2>✏️ تعديل ${label} — ${esc(item.title || "")}</h2>
+    <form id="edit-content-form" style="margin-top:16px">
+      <div class="field"><label>العنوان</label>
+        <input id="ec-title" required value="${esc(item.title || "")}"></div>
+      <div class="field"><label>الوصف</label>
+        <textarea id="ec-desc" rows="3">${esc(item.description || "")}</textarea></div>
+      ${extra}
+      <div class="field"><label>الحالة</label>
+        <select id="ec-published">
+          <option value="true" ${item.published ? "selected" : ""}>منشور — يظهر للطلاب</option>
+          <option value="false" ${!item.published ? "selected" : ""}>مسودة — مخفي</option>
+        </select></div>
+      <button class="btn btn-gold" type="submit" style="width:100%">💾 حفظ التعديلات</button>
+    </form>`, true);
+  $("edit-content-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const patch = {
+      title: $("ec-title").value.trim(),
+      description: $("ec-desc").value.trim(),
+      published: $("ec-published").value === "true",
+      updatedAt: serverTimestamp(),
+    };
+    if (!patch.title) { toast("⚠️ اكتب العنوان"); return; }
+    if (kind === "lectures") {
+      patch.chapter = $("ec-chapter").value.trim();
+      patch.duration = $("ec-duration").value.trim();
+      patch.price = Math.max(0, parseInt($("ec-price").value, 10) || 0);
+      patch.chapterPrice = Math.max(0, parseInt($("ec-chapter-price").value, 10) || 0);
+      if ($("ec-youtube")) {
+        const youtubeId = extractYoutubeId($("ec-youtube").value);
+        if (!youtubeId) { toast("⚠️ رابط يوتيوب غير صحيح"); return; }
+        patch.youtubeId = youtubeId;
+      }
+      if ($("ec-drive")) {
+        const driveUrl = $("ec-drive").value.trim();
+        const driveId = extractDriveId(driveUrl);
+        if (!driveId) { toast("⚠️ رابط درايف غير صحيح"); return; }
+        patch.driveUrl = driveUrl; patch.driveId = driveId;
+      }
+    } else if (kind === "files") {
+      patch.category = $("ec-category").value;
+      patch.richContent = $("ec-rich").value.trim();
+      if ($("ec-drive")) {
+        const driveUrl = $("ec-drive").value.trim();
+        const driveId = extractDriveId(driveUrl);
+        if (!driveId) { toast("⚠️ رابط درايف غير صحيح"); return; }
+        patch.driveUrl = driveUrl; patch.driveId = driveId;
+        patch.provider = "drive";
+      }
+    } else {
+      patch.duration = Math.max(0, parseInt($("ec-duration").value, 10) || 0);
+      patch.passScore = Math.min(100, Math.max(1, parseInt($("ec-pass").value, 10) || 60));
+      patch.isFinal = $("ec-final").checked === true;
+      patch.maxAttempts = patch.isFinal ? 1
+        : Math.max(0, parseInt($("ec-max-attempts").value, 10) || 0);
+    }
+    try {
+      await updateDoc(doc(fb.db, kind, id), patch);
+      await audit("content_updated", { kind, id, courseId: item.courseId });
+      contentCache.delete(item.courseId);
+      closeModal();
+      toast("✅ تم حفظ تعديلات المحتوى");
+      await refreshAll(); render();
+    } catch (err) { toast(`⚠️ ${err.message || "تعذر حفظ التعديلات"}`); }
+  });
+}
+
 /* ---------------- per-course control panel ---------------- */
 async function openCourseManage(courseId) {
+  if (!isAdmin) { toast("⛔ إعدادات الكورس والأكواد للأدمن فقط — عدّل المحتوى من إدارة المحتوى"); return; }
   const c = courseById(courseId);
   if (!c) return;
   const content = await loadCourseContent(courseId).catch(() => ({ lectures: [], files: [], quizzes: [] }));
@@ -3895,6 +4040,7 @@ function bindAdminForms() {
     loadPkLectures();
     packageForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!isAdmin) { toast("⛔ الباقات للأدمن فقط"); return; }
       const lectureIds = [...document.querySelectorAll(".pk-lecture:checked")].map((c) => c.value);
       if (!lectureIds.length) { toast("⚠️ اختار محاضرة واحدة على الأقل للباقة"); return; }
       const { collection, addDoc, serverTimestamp } = fb.api.fs;
@@ -3915,6 +4061,7 @@ function bindAdminForms() {
   const paySettingsForm = $("payment-settings-form");
   if (paySettingsForm) paySettingsForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!isAdmin) { toast("⛔ إعدادات الدفع للأدمن فقط"); return; }
     const { doc, setDoc, serverTimestamp } = fb.api.fs;
     try {
       await setDoc(doc(fb.db, "settings", "payment"), {
@@ -3930,6 +4077,7 @@ function bindAdminForms() {
   const courseForm = $("admin-course-form");
   if (courseForm) courseForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!isAdmin) { toast("⛔ إنشاء الكورسات وإعداداتها للأدمن فقط"); return; }
     const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
     try {
       const coverImage = await readImageDataUrl("ac-cover", 900, 0.8);
@@ -3964,6 +4112,7 @@ function bindAdminForms() {
   });
   if (lectureForm) lectureForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!canManageContent()) { toast("⛔ إضافة المحاضرات للأدمن أو المشرف فقط"); return; }
     const courseId = $("al-course").value;
     const source = $("al-source")?.value || "upload";
     const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
@@ -4051,6 +4200,7 @@ function bindAdminForms() {
   const fileForm = $("admin-file-form");
   if (fileForm) fileForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!canManageContent()) { toast("⛔ إضافة الملفات للأدمن أو المشرف فقط"); return; }
     const courseId = $("af-course").value;
     const file = $("af-file").files[0];
     const richContent = $("af-rich").value.trim();
@@ -4101,6 +4251,7 @@ function bindAdminForms() {
   const summaryForm = $("admin-summary-form");
   if (summaryForm) summaryForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!canManageContent()) { toast("⛔ إضافة الملخصات للأدمن أو المشرف فقط"); return; }
     const courseId = $("as-course").value;
     const driveUrl = $("as-drive").value.trim();
     const driveId = extractDriveId(driveUrl);
@@ -4142,6 +4293,7 @@ function bindAdminForms() {
     syncQuizType();
     quizForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!canManageContent()) { toast("⛔ إضافة الكويزات والامتحانات للأدمن أو المشرف فقط"); return; }
       if ($("aq-type")?.value === "external") {
         const info = normalizeExternalExamUrl($("aq-external-url").value);
         if (!info) { toast("⚠️ الصق رابط امتحان خارجي صحيح (https) — مثال: رابط Google Forms"); return; }
@@ -4224,6 +4376,7 @@ function bindAdminForms() {
   const codesForm = $("admin-codes-form");
   if (codesForm) codesForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!isAdmin) { toast("⛔ أكواد التفعيل للأدمن فقط"); return; }
     const { doc, writeBatch, serverTimestamp, Timestamp } = fb.api.fs;
     const courseId = $("acd-course").value;
     const count = Math.max(1, Math.min(500, Number($("acd-count").value) || 1));
@@ -4254,6 +4407,7 @@ function bindAdminForms() {
   const notifForm = $("admin-notif-form");
   if (notifForm) notifForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!isAdmin) { toast("⛔ الإشعارات للأدمن فقط"); return; }
     const { collection, addDoc, serverTimestamp } = fb.api.fs;
     try {
       const title = $("an-title").value.trim(), body = $("an-body").value.trim();
@@ -4456,6 +4610,7 @@ document.addEventListener("click", async (e) => {
     const q = content.quizzes.find((x) => x.id === el.dataset.id);
     await markExternalExamDone(el.dataset.course, el.dataset.id, q?.title || "");
   }
+  else if (action === "edit-content") openEditContent(el.dataset.kind, el.dataset.id);
   else if (action === "edit-quiz-external") openEditQuizExternal(el.dataset.id);
   else if (action === "admin-tab") { adminTab = el.dataset.tab; render(); }
   else if (action === "quiz-add-q") addQuizQuestionBlock();
@@ -4472,10 +4627,12 @@ document.addEventListener("click", async (e) => {
     toast(`📋 تم نسخ رقم الدفع ${number}`);
   }
   else if (action === "codes-copy") {
+    if (!isAdmin) { toast("⛔ أكواد التفعيل للأدمن فقط"); return; }
     await navigator.clipboard.writeText($("acd-output").value).catch(() => {});
     toast("📋 تم نسخ الأكواد");
   }
   else if (action === "codes-download") {
+    if (!isAdmin) { toast("⛔ أكواد التفعيل للأدمن فقط"); return; }
     const blob = new Blob([$("acd-output").value], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "teryaq-codes.txt";
@@ -4507,6 +4664,7 @@ document.addEventListener("click", async (e) => {
     if (l) openLectureQuestions(l);
   }
   else if (action === "students-export") {
+    if (!isAdmin) { toast("⛔ تصدير تقرير الطلاب للأدمن فقط"); return; }
     try {
       // Fetch all students (bounded, 1000) for the report, not just the page.
       const { limit } = fb.api.fs;
@@ -4544,6 +4702,7 @@ document.addEventListener("click", async (e) => {
     } catch (err) { toast(`⚠️ ${err.message || "تعذر تحميل التقرير"}`); }
   }
   else if (action === "delete-package") {
+    if (!isAdmin) { toast("⛔ الباقات للأدمن فقط"); return; }
     if (!confirm("حذف هذه الباقة؟ الطلاب المشتركين فيها بالفعل يحتفظون بمحاضراتهم.")) return;
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, "packages", el.dataset.id));
@@ -4644,7 +4803,7 @@ document.addEventListener("click", async (e) => {
       if (!["admin", "moderator", "student"].includes(role)) return;
       await updateDoc(doc(fb.db, "users", uid), { role, updatedAt: serverTimestamp() });
       toast(role === "admin" ? "👑 تمت ترقيته لأدمن — يقدر يعمل كل حاجة"
-        : role === "moderator" ? "🛡️ تمت ترقيته لمشرف — يرد على الأسئلة ويشوف الطلاب والمدفوعات"
+        : role === "moderator" ? "🛡️ تمت ترقيته لمشرف — يضيف ويعدّل محتوى الكورسات والامتحانات ويرد على الأسئلة، من غير أدوار أو إعدادات"
         : "🎓 تم إرجاعه طالباً عادياً");
       studentsPage.rows = [];
       await loadStudentsPage(true).catch(() => {});
@@ -4698,6 +4857,7 @@ document.addEventListener("click", async (e) => {
     } catch (err) { toast(`⚠️ ${err.message || "تعذر تفعيل الكورس"}`); }
   }
   else if (action === "toggle-course") {
+    if (!isAdmin) { toast("⛔ إعدادات الكورس للأدمن فقط"); return; }
     const c = courseById(el.dataset.id);
     const { doc, updateDoc, serverTimestamp } = fb.api.fs;
     await updateDoc(doc(fb.db, "courses", c.id),
@@ -4708,7 +4868,7 @@ document.addEventListener("click", async (e) => {
     // Free package (price 0): activate its lectures directly, no payment.
     const p = homePackages.find((x) => x.id === el.dataset.id);
     if (!p) { toast("⚠️ الباقة غير موجودة"); return; }
-    if (isAdmin) { toast("👑 أنت الأدمن — الباقة مفتوحة لك للمعاينة"); return; }
+    if (canManageContent()) { toast("🛡️ الباقة مفتوحة لك للمعاينة كفريق منصة"); return; }
     const { doc, setDoc, serverTimestamp } = fb.api.fs;
     const ids = p.lectureIds || [];
     for (const lid of ids) {
@@ -4722,7 +4882,7 @@ document.addEventListener("click", async (e) => {
     await refreshAll(); render();
   }
   else if (action === "yt-complete") {
-    if (isAdmin) { toast("👑 معاينة أدمن — لا تُحفظ"); return; }
+    if (canManageContent()) { toast("🛡️ معاينة فريق المنصة — لا تُحفظ"); return; }
     if (!currentLecture) return;
     await writeProgress(currentLecture, { currentTime: 1, duration: 1 });
     toast("✅ تم تسجيل المحاضرة كمكتملة");
@@ -4735,12 +4895,14 @@ document.addEventListener("click", async (e) => {
   }
   else if (action === "manage-course") { openCourseManage(el.dataset.id); }
   else if (action === "manage-codes") {
+    if (!isAdmin) { toast("⛔ أكواد التفعيل للأدمن فقط"); return; }
     closeModal();
     adminTab = "codes";
     render();
     setTimeout(() => { const s = $("acd-course"); if (s) s.value = el.dataset.id; }, 60);
   }
   else if (action === "delete-course") {
+    if (!isAdmin) { toast("⛔ حذف الكورسات للأدمن فقط"); return; }
     if (!confirm("حذف الكورس نهائياً؟ المحتوى المرتبط به سيبقى في قاعدة البيانات لكن الكورس سيختفي.")) return;
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, "courses", el.dataset.id)).catch(() => {});
@@ -4749,11 +4911,14 @@ document.addEventListener("click", async (e) => {
     await refreshAll(); render();
   }
   else if (action === "delete-notif") {
+    if (!isAdmin) { toast("⛔ الإشعارات للأدمن فقط"); return; }
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, "notifications", el.dataset.id)).catch(() => {});
     await loadNotifications(); render();
   }
   else if (action === "delete-content") {
+    if (!canManageContent()) { toast("⛔ حذف المحتوى للأدمن أو المشرف فقط"); return; }
+    if (!["lectures", "files", "quizzes"].includes(el.dataset.kind)) return;
     if (!confirm("حذف هذا العنصر نهائياً؟")) return;
     const { doc, deleteDoc } = fb.api.fs;
     await deleteDoc(doc(fb.db, el.dataset.kind, el.dataset.id)).catch(() => {});
