@@ -1284,7 +1284,7 @@ $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) close
 
 /* ---------------- share the platform ---------------- */
 function platformShareData() {
-  const url = new URL("./", location.href).href;
+  const url = "https://teryaqedu.pages.dev/";
   return {
     title: "منصة ترياق | Teryaq",
     text: "منصة ترياق — المنصة التعليمية الشاملة لكلية الصيدلة: محاضرات وملفات وكويزات وتقدم محفوظ على كل أجهزتك.",
