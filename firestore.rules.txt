@@ -150,8 +150,13 @@ service cloud.firestore {
       allow read, write: if isContentManager();
     }
     match /notifications/{notificationId} {
+      // Personal notification (targetUid set): only that student reads it.
+      // General/course notification (targetUid null/absent): as before.
       allow read: if isAdmin()
-        || (signedIn() && (resource.data.get('courseId', null) == null || enrolled(resource.data.courseId)));
+        || (signedIn() && resource.data.get('targetUid', null) != null
+            && resource.data.targetUid == request.auth.uid)
+        || (signedIn() && resource.data.get('targetUid', null) == null
+            && (resource.data.get('courseId', null) == null || enrolled(resource.data.courseId)));
       allow create, update, delete: if isAdmin();
     }
 
