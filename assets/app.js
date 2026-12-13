@@ -13,7 +13,8 @@
  * Admin authority = verified admin email in the Auth ID token,
  * enforced in firestore.rules (role field here is display-only).
  */
-import { firebaseConfig, isFirebaseConfigured } from "../firebase-config.js";
+import { firebaseConfig, isFirebaseConfigured, googleDriveConfig } from "../firebase-config.js";
+import { initDriveUpload } from "./drive-upload.js?v=1";
 
 const SDK = "https://www.gstatic.com/firebasejs/10.12.5";
 const ADMIN_EMAIL = "kareememad12007925@gmail.com";
@@ -3352,13 +3353,14 @@ async function viewAdmin() {
             <select id="al-source">
               <option value="upload">رفع فيديو للمنصة (تخزين المنصة)</option>
               <option value="youtube">▶رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
-              <option value="drive">رابط جوجل درايف — يشتغل جوه المنصة من غير هوستنج</option>
+              <option value="drive">جوجل درايف — ارفع من هنا أو الصق رابط (يشتغل جوه المنصة)</option>
             </select></div>
           <div class="field" id="al-youtube-wrap" style="display:none"><label>رابط فيديو يوتيوب (غير مدرج)</label>
             <input id="al-youtube" type="url" placeholder="مثال: https://youtu.be/xxxxxxxxxxx" style="direction:ltr;text-align:left"></div>
           <div class="field" id="al-drive-wrap" style="display:none"><label>رابط محاضرة جوجل درايف</label>
             <input id="al-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
-            <small style="color:var(--muted)">شارك الملف «أي شخص لديه الرابط» ليشتغل داخل المنصة.</small></div>
+            ${driveButtons({ target: "al-drive", title: "al-title", status: "al-drive-status",
+              accept: "video/*,audio/*", mimeTypes: "video/*,audio/*", progress: "al" })}</div>
           <div class="field"><label>ملف المحاضرة (فيديو/صوت) — الجودة الأصلية</label>
             <input id="al-file" type="file" accept="video/*,audio/*" required></div>
           <div class="grid2">
@@ -3397,8 +3399,10 @@ async function viewAdmin() {
             <div class="field"><label>الملف</label>
               <input id="af-file" type="file"></div>
           </div>
-          <div class="field"><label>أو رابط جوجل درايف (بدل الرفع — الطالب يفتح الملف على درايف مباشرة)</label>
-            <input id="af-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left"></div>
+          <div class="field"><label>أو جوجل درايف (ارفع من هنا أو الصق رابط — الطالب يفتح الملف من المنصة)</label>
+            <input id="af-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
+            ${driveButtons({ target: "af-drive", title: "af-title", status: "af-drive-status",
+              accept: "", mimeTypes: "", progress: "af" })}</div>
           <div class="field"><label>وصف</label><textarea id="af-desc" rows="2"></textarea></div>
           <div class="field"><label>أو محتوى نصي بدل ملف (اختياري)</label>
             <textarea id="af-rich" rows="4" placeholder="اكتب المحتوى هنا لو مفيش ملف"></textarea></div>
@@ -3415,7 +3419,8 @@ async function viewAdmin() {
       <div class="panel">
         <h3 style="margin-bottom:8px">📝 إضافة ملخص للكورس</h3>
         <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
-          ارفع ملف الـPDF على جوجل درايف، شاركه «أي شخص لديه الرابط»، والصق رابطه هنا.
+          دوس «ارفع على درايف من هنا» واختار الـPDF من جهازك — هيترفع على درايف
+          واللينك هيتملى لوحده. أو الصق رابط درايف جاهز.
           الطالب هيشوف الملخص ويحمّله من جوه المنصة في تبويب «ملخصات».</p>
         <form id="admin-summary-form">
           <div class="grid2">
@@ -3426,8 +3431,13 @@ async function viewAdmin() {
           </div>
           <div class="field"><label>رابط PDF على جوجل درايف</label>
             <input id="as-drive" type="url" required placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
-            <small style="color:var(--muted)">لازم يكون رابط ملف PDF (مش فولدر) ومشاركًا: أي شخص لديه الرابط.</small></div>
+            ${driveButtons({ target: "as-drive", title: "as-title", status: "as-drive-status",
+              accept: "application/pdf,.pdf", mimeTypes: "application/pdf", progress: "as" })}</div>
           <div class="field"><label>وصف (اختياري)</label><textarea id="as-desc" rows="2"></textarea></div>
+          <div id="as-progress" class="hidden">
+            <b id="as-progress-label">⏳ جاري الرفع...</b>
+            <div class="uploadbar"><i id="as-progress-bar"></i></div>
+          </div>
           <button class="btn btn-emerald" type="submit" style="margin-top:14px">📝 نشر الملخص</button>
         </form>
       </div>`);
@@ -4032,7 +4042,28 @@ function showUpload(prefix, pct, label) {
   }
 }
 
+/* Google Drive direct upload / Picker buttons (assets/drive-upload.js).
+   Uploads go straight to the admin's Drive; the link auto-fills. */
+function driveButtons({ target, title, status, accept, mimeTypes, progress }) {
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn btn-emerald btn-sm" type="button" data-drive-upload
+        data-drive-target="${target}" data-title-target="${title}"
+        data-status-target="${status}" data-accept="${accept}"
+        data-progress-prefix="${progress}">📤 ارفع على درايف من هنا</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-drive-pick
+        data-drive-target="${target}" data-title-target="${title}"
+        data-status-target="${status}" data-mime-types="${mimeTypes}">📁 اختر من درايف</button>
+    </div>
+    <small id="${status}" style="color:var(--muted);display:block;margin-top:6px;line-height:1.8">
+      دوس «ارفع على درايف من هنا» واختار الملف من جهازك — هيترفع على درايف بتاعك
+      واللينك هيتملى لوحده. أو «اختر من درايف» لملف موجود أصلًا.</small>`;
+}
+
 function bindAdminForms() {
+  initDriveUpload({
+    config: googleDriveConfig, toast, canManageContent, showUpload,
+    getLoginHint: () => user?.email || "",
+  });
   document.querySelectorAll(".admin-answer-form").forEach((f) => {
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
