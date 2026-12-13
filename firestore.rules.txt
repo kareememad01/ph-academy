@@ -9,8 +9,10 @@ service cloud.firestore {
     // it (see users update rule below: owners cannot change their own role
     // or disabled flag). The owner MUST verify kareememad12007925@gmail.com
     // (email_verified == true) or isAdminEmail() is false.
-    // Roles: student (default), moderator (answers questions, views students
-    // and payment requests, nothing else), admin (full control, like owner).
+    // Roles: student (default), moderator (adds/edits course content and
+    // exams, answers questions, views students/payments; NEVER roles,
+    // platform/payment settings, codes, packages or notifications),
+    // admin (full control, like owner).
     function isAdminEmail() {
       return signedIn()
         && request.auth.token.email == 'kareememad12007925@gmail.com'
@@ -30,6 +32,9 @@ service cloud.firestore {
         && (request.auth.token.admin == true || isAdminEmail() || isRoleAdmin());
     }
     function isModerator() { return isRoleModerator() && !isAdmin(); }
+    // Content managers: admins + moderators. This is the ONLY extra power
+    // a moderator gets beyond Q&A/viewing students and payment requests.
+    function isContentManager() { return isAdmin() || isModerator(); }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function enrollmentId(courseId) { return request.auth.uid + '_' + courseId; }
     function enrolled(courseId) {
@@ -54,7 +59,7 @@ service cloud.firestore {
       return enrolled(courseId) || enrolledLecture(courseId, lectureId) || enrolledChapter(courseId, chapter);
     }
     function canReadCourseContent(courseId, published) {
-      return isAdmin() || (published == true && enrolled(courseId));
+      return isContentManager() || (published == true && enrolled(courseId));
     }
     // Chapter subscribers: progress doc has no chapter field, so resolve
     // the lecture's chapter from its doc (previously chapter-only students
@@ -112,7 +117,8 @@ service cloud.firestore {
     match /courses/{courseId} {
       // Course catalogue metadata is visible to signed-in users so locked
       // courses can be shown with a redeem-code prompt. Content is gated below.
-      allow read: if isAdmin() || (signedIn() && resource.data.get('published', false) == true);
+      allow read: if isContentManager() || (signedIn() && resource.data.get('published', false) == true);
+      // Course creation/settings/pricing/access stay admin-only.
       allow create, update, delete: if isAdmin();
     }
 
@@ -120,27 +126,28 @@ service cloud.firestore {
       // Lecture metadata (title/chapter/price) is readable by any signed-in
       // user of a published course so they can buy one lecture/chapter;
       // the video itself is still gated by the media service.
-      allow read: if isAdmin()
+      allow read: if isContentManager()
         || (signedIn() && resource.data.get('published', false) == true);
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isContentManager();
     }
     match /files/{fileId} {
       allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isContentManager();
     }
     match /quizzes/{quizId} {
       allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isContentManager();
     }
     match /questionBank/{questionId} {
       allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isContentManager();
     }
-    // Private answer keys/explanations: admin-only. Spark grading uses
+    // Private answer keys/explanations: content managers only (moderators
+    // create/edit exams). Spark grading uses
     // answerHashes on the quiz doc (obfuscation only — see ARCHITECTURE.md);
     // this collection is the future Blaze server-grading path.
     match /quizAnswerKeys/{quizId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isContentManager();
     }
     match /notifications/{notificationId} {
       allow read: if isAdmin()
@@ -156,11 +163,11 @@ service cloud.firestore {
       // permissions", so no new student could ever redeem a code.
       // Allow getting a non-existent doc only under the caller's own
       // uid-prefixed ID; list stays owner/admin only.
-      allow get: if isAdmin()
+      allow get: if isContentManager()
         || (signedIn() && resource == null
             && enrollmentDocId.split('_')[0] == request.auth.uid)
         || (signedIn() && resource.data.uid == request.auth.uid);
-      allow list: if isAdmin()
+      allow list: if isContentManager()
         || (signedIn() && resource.data.uid == request.auth.uid);
       // Self-enrolment: (a) open courses, or (b) activation-code redemption
       // in the SAME transaction that increments the code's usedCount by 1.
@@ -249,7 +256,7 @@ service cloud.firestore {
             && resource.data.usedCount < resource.data.maxUses
             && request.resource.data.usedCount == resource.data.usedCount + 1
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['usedCount', 'updatedAt']);
+                 .hasOnly(['usedCount', 'updatedAt']));
       allow delete: if isAdmin();
     }
 
@@ -258,15 +265,15 @@ service cloud.firestore {
     // signed-in user; displayName is first-name only (privacy).
     match /leaderboard/{uid} {
       allow read: if signedIn();
-      allow create, update: if isOwner(uid)
-        && request.resource.data.uid == request.auth.uid
+      allow create, update: if (isContentManager() || isOwner(uid))
+        && request.resource.data.uid == uid
         && request.resource.data.displayName is string
         && request.resource.data.points is int
         && request.resource.data.points >= 0
         && request.resource.data.points <= 100000
         && request.resource.data.completed is int
         && request.resource.data.completed >= 0;
-      allow delete: if isAdmin();
+      allow delete: if isOwner(uid) || isAdmin();
     }
 
     // Lecture Q&A: anonymous ("St." only in the UI). A student may create
@@ -287,13 +294,13 @@ service cloud.firestore {
         && request.resource.data.question.size() <= 2000
         && request.resource.data.status == "pending"
         && request.resource.data.answer == ""
-        && (isAdmin() || enrolled(request.resource.data.courseId));
+        && (isContentManager() || enrolled(request.resource.data.courseId));
       // Admins and moderators answer questions (same field restrictions).
       allow update: if (isAdmin() || isModerator())
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(["answer", "status", "answeredBy", "updatedAt"])
         && request.resource.data.status == "answered";
-      allow delete: if isAdmin();
+      allow delete: if isContentManager();
     }
 
     // Lecture packages: a bundle of lectures from one course at one price.
@@ -346,7 +353,7 @@ service cloud.firestore {
     // admin can follow up per student. Written by the student himself
     // (one doc per student+file); only the admin reads others' views.
     match /fileViews/{viewId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow read: if isContentManager() || (signedIn() && resource.data.uid == request.auth.uid);
       allow create, update: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && viewId == request.auth.uid + '_' + request.resource.data.fileId;
@@ -378,7 +385,7 @@ service cloud.firestore {
     }
 
     match /progress/{progressId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow read: if isContentManager() || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if ownProgressFields();
       allow update: if isAdmin()
         || (resource.data.uid == request.auth.uid && ownProgressFields());
@@ -386,7 +393,7 @@ service cloud.firestore {
     }
 
     match /quizAttempts/{attemptId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow read: if isContentManager() || (signedIn() && resource.data.uid == request.auth.uid);
       // Spark mode: grading is client-side against answerHashes, so a
       // determined student can forge an attempt — rules only enforce
       // shape/ownership/enrolment. Server grading needs Blaze Functions.
@@ -405,7 +412,9 @@ service cloud.firestore {
         && request.resource.data.percent <= 100
         && request.resource.data.answers is list
         && request.resource.data.answers.size() == request.resource.data.total;
-      allow update, delete: if isAdmin();
+      // Moderators may re-grade after editing an exam; deleting attempts stays admin-only.
+      allow update: if isContentManager();
+      allow delete: if isAdmin();
     }
 
     // Rate-limit counters were server-only under Blaze Functions. On Spark
@@ -425,8 +434,9 @@ service cloud.firestore {
     }
     match /auditLog/{entryId} {
       allow read: if isAdmin();
-      // Spark: admin client may append audit entries; nobody edits history.
-      allow create: if isAdmin();
+      // Spark: staff client may append own audit entries; nobody edits history.
+      allow create: if isContentManager()
+        && request.resource.data.by == request.auth.uid;
       allow update, delete: if false;
     }
     match /config/{docId} {
