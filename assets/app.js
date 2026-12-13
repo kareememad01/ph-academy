@@ -287,7 +287,9 @@ let route = { name: "home", param: "" };
 let courseTab = "lectures";
 let adminTab = "stats";
 let catalogFilter = { q: "", mode: "all" };
-let studentsPage = { rows: [], cursor: null, exhausted: false, search: "" };
+let studentsPage = { rows: [], cursor: null, exhausted: false, search: "", loadedAt: 0 };
+let platformCountsAt = 0;
+let pendingProfile = null; // registration fields, consumed by ensureProfile (auth listener races the form)
 let platformCounts = null;
 let quizRun = null;          // {quiz, answers, timerId, endsAt}
 let currentLecture = null;   // lecture in open player
@@ -385,22 +387,38 @@ async function ensureProfile(u) {
   const ref = doc(fb.db, "users", u.uid);
   const snap = await getDoc(ref);
   const adminProfile = u.email === ADMIN_EMAIL && u.emailVerified === true;
+  const email = (u.email || "").toLowerCase();
+  const pending = pendingProfile && pendingProfile.email === email ? pendingProfile : null;
   if (!snap.exists()) {
-    profile = { id: u.uid, name: u.displayName || "", email: u.email, acuId: "", phone: "",
+    profile = { id: u.uid, name: pending?.name || u.displayName || "", email,
+      acuId: pending?.acuId || "", phone: pending?.phone || "",
       role: adminProfile ? "admin" : "student" };
     await setDoc(ref, {
-      name: profile.name, email: u.email, acuId: "", phone: "",
-      emailLower: (u.email || "").toLowerCase(),
-      nameLower: profile.name.toLowerCase(), acuIdLower: "",
+      name: profile.name, email, acuId: profile.acuId, phone: profile.phone,
+      emailLower: email, nameLower: profile.name.toLowerCase(),
+      acuIdLower: profile.acuId.toLowerCase(),
       role: profile.role, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
   } else {
     profile = { id: snap.id, ...snap.data() };
-    if (adminProfile && profile.role !== "admin") {
-      profile.role = "admin";
-      await setDoc(ref, { role: "admin", updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+    // Backfill anything a racing/older signup left blank so the student is
+    // findable in the admin list (name/search fields/createdAt) immediately.
+    const fix = {};
+    if (!profile.name && (pending?.name || u.displayName)) fix.name = pending?.name || u.displayName;
+    if (!profile.acuId && pending?.acuId) fix.acuId = pending.acuId;
+    if (!profile.phone && pending?.phone) fix.phone = pending.phone;
+    if ((profile.email || "").toLowerCase() !== email) fix.email = email;
+    if (!profile.emailLower) fix.emailLower = email;
+    if (!profile.nameLower && (fix.name || profile.name)) fix.nameLower = (fix.name || profile.name).toLowerCase();
+    if (profile.acuIdLower == null) fix.acuIdLower = (fix.acuId || profile.acuId || "").toLowerCase();
+    if (!profile.createdAt) fix.createdAt = serverTimestamp();
+    if (adminProfile && profile.role !== "admin") fix.role = "admin";
+    if (Object.keys(fix).length) {
+      Object.assign(profile, fix);
+      await setDoc(ref, { ...fix, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
     }
   }
+  if (pending) pendingProfile = null;
 }
 
 /* ---------------- bounded queries (scale guardrails) ---------------- */
@@ -435,9 +453,9 @@ async function loadCatalog() {
 async function refreshAll() {
   if (!fb || !user) return;
   const { where, orderBy, limit } = fb.api.fs;
-  await loadCatalog();
+  await loadCatalog().catch(() => {});
   const [enr, prog, att] = await Promise.all([
-    queryDocs("enrollments", [where("uid", "==", user.uid), limit(PAGE.courses)]),
+    queryDocs("enrollments", [where("uid", "==", user.uid), limit(PAGE.courses)]).catch(() => []),
     queryDocs("progress", [where("uid", "==", user.uid),
       limit(PAGE.ownProgress)]).catch(() => []),
     queryDocs("quizAttempts", [where("uid", "==", user.uid),
@@ -473,7 +491,8 @@ async function loadNotifications() {
 }
 
 async function loadCourseContent(courseId) {
-  if (contentCache.has(courseId)) return contentCache.get(courseId);
+  const hit = contentCache.get(courseId);
+  if (hit && Date.now() - (hit._at || 0) < 30000) return hit;
   const { where, orderBy, limit } = fb.api.fs;
   const part = (name) => queryDocs(name, [where("courseId", "==", courseId),
     where("published", "==", true), limit(PAGE.contentPerCourse)])
@@ -481,7 +500,7 @@ async function loadCourseContent(courseId) {
     .catch(() => []);
   const [lectures, files, quizzes] = await Promise.all(
     [part("lectures"), part("files"), part("quizzes")]);
-  const content = { lectures, files, quizzes };
+  const content = { lectures, files, quizzes, _at: Date.now() };
   contentCache.set(courseId, content);
   return content;
 }
@@ -605,7 +624,7 @@ async function openPaySubscribe(kind, targetId, courseId) {
       await addDoc(collection(fb.db, "paymentRequests"), {
         uid: user.uid, studentName: profile?.name || "", studentEmail: user.email || "",
         kind, targetId, courseId, chapter: chapter || "",
-        title, amount, method: $("pay-method").value,
+        title, amount: Math.round(Number(amount) || 0), method: $("pay-method").value,
         reference: $("pay-ref").value.trim(),
         senderPhone: $("pay-sender").value.trim(),
         note: $("pay-note").value.trim(),
@@ -659,7 +678,7 @@ function calcPoints() {
     best.set(a.quizId, Math.max(best.get(a.quizId) || 0, a.percent || 0));
   }
   const quizPoints = [...best.values()].reduce((s, v) => s + v, 0);
-  return { points: completed * 10 + quizPoints, completed, quizPoints };
+  return { points: Math.round(completed * 10 + quizPoints), completed, quizPoints };
 }
 async function syncLeaderboard() {
   if (!fb || !user) return;
@@ -697,9 +716,12 @@ async function loadLeaderboard() {
  * "بانتظار رد الأدمن", and the admin sees everything. */
 const ANON_LABEL = "St.";
 async function loadLectureQuestions(lectureId) {
-  const { where, orderBy, limit } = fb.api.fs;
-  return queryDocs("lectureQuestions", [where("lectureId", "==", lectureId),
-    orderBy("createdAt", "asc"), limit(100)]).catch(() => []);
+  const { where, limit } = fb.api.fs;
+  // No orderBy: where+orderBy needs a composite index that may not exist,
+  // which silently returned [] (questions never appeared). Sort locally.
+  const rows = await queryDocs("lectureQuestions",
+    [where("lectureId", "==", lectureId), limit(100)]).catch(() => []);
+  return rows.sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt));
 }
 function openLectureQuestions(lecture) {
   loadLectureQuestions(lecture.id).then(async (rows) => {
@@ -1344,10 +1366,10 @@ function openAuth(tab = "login") {
     ${tab === "login" ? `
     <form id="login-form">
       <div class="field"><label>البريد الإلكتروني</label>
-        <input id="login-email" type="email" required autocomplete="email" placeholder="example@mail.com"></div>
+        <input id="login-email" type="email" required autocomplete="email" autocapitalize="none" spellcheck="false" dir="ltr" style="text-align:left" placeholder="example@mail.com"></div>
       <div class="field"><label>كلمة المرور</label>
         <input id="login-pass" type="password" required autocomplete="current-password" placeholder="••••••••"></div>
-      <button class="btn btn-gold" style="width:100%" type="submit">دخول إلى المنصة</button>
+      <button class="btn btn-gold" id="login-submit" style="width:100%" type="submit">دخول إلى المنصة</button>
       <p style="text-align:center;margin-top:14px">
         <a href="#" data-action="forgot">نسيت كلمة المرور؟</a></p>
     </form>` : `
@@ -1355,13 +1377,13 @@ function openAuth(tab = "login") {
       <div class="field"><label>الاسم بالكامل</label>
         <input id="reg-name" required autocomplete="name" placeholder="اسمك الثلاثي"></div>
       <div class="grid2">
-        <div class="field"><label>الرقم الجامعي (ID)</label>
-          <input id="reg-acuid" required placeholder="مثال: 202400123"></div>
+        <div class="field"><label>الرقم الجامعي (ID) — اختياري</label>
+          <input id="reg-acuid" inputmode="numeric" autocomplete="off" dir="ltr" style="text-align:left" placeholder="مثال: 202400123"></div>
         <div class="field"><label>رقم الهاتف / الواتساب</label>
-          <input id="reg-phone" type="tel" autocomplete="tel" placeholder="01xxxxxxxxx"></div>
+          <input id="reg-phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" style="text-align:left" placeholder="01xxxxxxxxx"></div>
       </div>
       <div class="field"><label>البريد الإلكتروني</label>
-        <input id="reg-email" type="email" required autocomplete="email" placeholder="example@mail.com"></div>
+        <input id="reg-email" type="email" required autocomplete="email" autocapitalize="none" spellcheck="false" dir="ltr" style="text-align:left" placeholder="example@mail.com"></div>
       <div class="grid2">
         <div class="field"><label>كلمة المرور</label>
           <input id="reg-pass" type="password" required minlength="6" autocomplete="new-password" placeholder="6 أحرف على الأقل"></div>
@@ -1369,8 +1391,9 @@ function openAuth(tab = "login") {
           <input id="reg-pass2" type="password" required autocomplete="new-password" placeholder="كرر كلمة المرور"></div>
       </div>
       <div class="field"><label>كود تفعيل كورس (اختياري)</label>
-        <input id="reg-code" placeholder="PH-XXXXX-XXXXX-XXXXX-XXXXX" style="font-family:monospace"></div>
-      <button class="btn btn-emerald" style="width:100%" type="submit">🎓 إنشاء حسابي وبدء التعلم</button>
+        <input id="reg-code" autocapitalize="characters" autocomplete="off" dir="ltr" placeholder="PH-XXXXX-XXXXX-XXXXX-XXXXX" style="font-family:monospace;text-align:left"></div>
+      <button class="btn btn-emerald" id="reg-submit" style="width:100%" type="submit">🎓 إنشاء حسابي وبدء التعلم</button>
+      <p style="text-align:center;color:var(--muted);margin-top:10px;line-height:1.8">التسجيل بياخد أقل من دقيقة — أو سجّل بجوجل من فوق على طول.</p>
     </form>`}`);
   const lf = $("login-form"), rf = $("register-form");
   if (lf) lf.addEventListener("submit", handleLogin);
@@ -1424,35 +1447,72 @@ async function handleGoogleLogin(btn) {
   }
 }
 
+function authErrorMessage(err, fallback) {
+  const code = err?.code || "";
+  const map = {
+    "auth/email-already-in-use": "الإيميل ده مسجل بالفعل — سجّل دخولك بدل إنشاء حساب",
+    "auth/invalid-email": "صيغة الإيميل مش صحيحة — راجعه وحاول تاني",
+    "auth/weak-password": "كلمة المرور قصيرة — خليها 6 أحرف على الأقل",
+    "auth/invalid-credential": "الإيميل أو كلمة المرور غلط — راجعهم وحاول تاني",
+    "auth/user-not-found": "الحساب ده مش موجود — اعمل حساب جديد",
+    "auth/wrong-password": "كلمة المرور غلط — أو استخدم «نسيت كلمة المرور»",
+    "auth/too-many-requests": "محاولات كتير ورا بعض — استنى دقايق وحاول تاني",
+    "auth/network-request-failed": "مشكلة في الاتصال — راجع النت وحاول تاني",
+    "auth/operation-not-allowed": "طريقة التسجيل دي مش مفعّلة في المنصة دلوقتي — جرّب جوجل",
+    "auth/user-disabled": "الحساب ده موقوف — تواصل مع إدارة المنصة",
+  };
+  return map[code] || fallback;
+}
+function setBusy(id, busy, busyText) {
+  const b = $(id); if (!b) return;
+  if (busy) { b.dataset.label = b.textContent; b.disabled = true; b.textContent = busyText; }
+  else { b.disabled = false; if (b.dataset.label) b.textContent = b.dataset.label; }
+}
 async function handleLogin(e) {
   e.preventDefault();
+  if (!fb) { toast("⚠️ المنصة لسه بتحمّل — استنى لحظة وحاول تاني"); return; }
+  setBusy("login-submit", true, "جارٍ تسجيل الدخول…");
   try {
     await fb.api.auth.signInWithEmailAndPassword(fb.auth,
-      $("login-email").value.trim(), $("login-pass").value);
+      $("login-email").value.trim().toLowerCase(), $("login-pass").value);
     closeModal();
     toast("✅ تم تسجيل الدخول — تقدمك متزامن على كل أجهزتك");
-  } catch { toast("⚠️ بيانات الدخول غير صحيحة أو الحساب غير موجود"); }
+  } catch (err) { toast("⚠️ " + authErrorMessage(err, "تعذر تسجيل الدخول — راجع بياناتك وحاول تاني")); }
+  finally { setBusy("login-submit", false); }
 }
 
 async function handleRegister(e) {
   e.preventDefault();
+  if (!fb) { toast("⚠️ المنصة لسه بتحمّل — استنى لحظة وحاول تاني"); return; }
   const name = $("reg-name").value.trim();
   const acuId = $("reg-acuid").value.trim();
   const phone = $("reg-phone").value.trim();
-  const email = $("reg-email").value.trim();
+  // Firebase Auth stores emails lowercased; storing the typed case made the
+  // profile write fail the Firestore rules (email mismatch) for anyone who
+  // typed a capital letter — account created, profile missing, admin never
+  // saw them. Normalize once, everywhere.
+  const email = $("reg-email").value.trim().toLowerCase();
   const pass = $("reg-pass").value;
+  if (name.length < 2) { toast("⚠️ اكتب اسمك بالكامل"); return; }
+  if (pass.length < 6) { toast("⚠️ كلمة المرور لازم تكون 6 أحرف على الأقل"); return; }
   if (pass !== $("reg-pass2").value) { toast("⚠️ كلمتا المرور غير متطابقتين"); return; }
   const code = $("reg-code").value.trim();
+  setBusy("reg-submit", true, "جارٍ إنشاء حسابك…");
+  // The auth-state listener fires the moment the account exists and creates
+  // the profile itself; hand it the form fields so it never writes blanks.
+  pendingProfile = { name, acuId, phone, email };
   try {
     const cred = await fb.api.auth.createUserWithEmailAndPassword(fb.auth, email, pass);
     await fb.api.auth.updateProfile(cred.user, { displayName: name }).catch(() => {});
     const { doc, setDoc, serverTimestamp, collection, getDocs, query, where, limit } = fb.api.fs;
+    // Merge (not overwrite): ensureProfile may have created the doc already.
+    // A profile-write hiccup must not report the whole signup as failed.
     await setDoc(doc(fb.db, "users", cred.user.uid), {
       name, acuId, phone, email, role: "student",
-      emailLower: email.toLowerCase(), nameLower: name.toLowerCase(),
+      emailLower: email, nameLower: name.toLowerCase(),
       acuIdLower: acuId.toLowerCase(),
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    });
+      updatedAt: serverTimestamp(),
+    }, { merge: true }).catch(() => {});
     if (email === ADMIN_EMAIL) {
       await fb.api.auth.sendEmailVerification(cred.user).catch(() => {});
       toast("📧 أرسلنا رابط تأكيد إلى إيميل الأدمن — فعّله ثم سجّل خروج ودخول لفتح لوحة الأدمن");
@@ -1464,7 +1524,7 @@ async function handleRegister(e) {
       await setDoc(doc(fb.db, "enrollments", `${cred.user.uid}_${c.id}`), {
         uid: cred.user.uid, courseId: c.id, status: "active", source: "open_course",
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }, { merge: true }).catch(() => {});
     }
     if (code) {
       user = cred.user;
@@ -1473,11 +1533,11 @@ async function handleRegister(e) {
     }
     closeModal();
     toast(`🎉 أهلاً بك يا ${name} — حسابك وتقدمك محفوظان على كل أجهزتك`);
+    render();
   } catch (err) {
-    toast(err.code === "auth/email-already-in-use"
-      ? "⚠️ هذا الإيميل مسجل بالفعل — سجّل دخولك"
-      : `⚠️ ${err.message || "تعذر إنشاء الحساب"}`);
-  }
+    pendingProfile = null;
+    toast("⚠️ " + authErrorMessage(err, "تعذر إنشاء الحساب — حاول تاني"));
+  } finally { setBusy("reg-submit", false); }
 }
 
 async function handleForgot() {
@@ -1494,7 +1554,7 @@ async function handleForgot() {
     </form>`, true);
   $("forgot-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const email = $("forgot-email").value.trim();
+    const email = $("forgot-email").value.trim().toLowerCase();
     try {
       fb.auth.languageCode = "ar"; // reset email arrives in Arabic
       await fb.api.auth.sendPasswordResetEmail(fb.auth, email);
@@ -2832,33 +2892,24 @@ async function loadPlatformCounts() {
       quizAttempts: await count("quizAttempts"),
       codes: await count("activationCodes"),
     };
+    platformCountsAt = Date.now();
   } catch { platformCounts = null; }
 }
 
 async function loadStudentsPage(reset = false) {
-  const { where, orderBy, limit, startAfter } = fb.api.fs;
-  if (reset) studentsPage = { rows: [], cursor: null, exhausted: false, search: studentsPage.search };
-  let users;
+  // Fetch-then-sort/filter locally: orderBy("createdAt") hides every doc
+  // missing createdAt, and prefix search missed partial Arabic names —
+  // new students "appeared with difficulty". At current scale (<=1000)
+  // one bounded fetch is cheaper and always complete, newest first.
+  const { limit } = fb.api.fs;
   const q = studentsPage.search.trim().toLowerCase();
-  if (q) {
-    const byField = async (field) => queryDocs("users",
-      [where(field, ">=", q), where(field, "<", q + "\uf8ff"),
-       orderBy(field), limit(PAGE.adminStudents)]).catch(() => []);
-    const found = new Map();
-    for (const field of ["emailLower", "acuIdLower", "nameLower"]) {
-      for (const u of await byField(field)) found.set(u.id, u);
-    }
-    users = [...found.values()];
-    studentsPage.exhausted = true;
-  } else {
-    const constraints = [orderBy("createdAt", "desc"), limit(PAGE.adminStudents)];
-    if (studentsPage.cursor) constraints.splice(1, 0, startAfter(studentsPage.cursor));
-    users = await queryDocs("users", constraints);
-    studentsPage.cursor = users.length ? users[users.length - 1]._snap : studentsPage.cursor;
-    studentsPage.exhausted = users.length < PAGE.adminStudents;
-  }
-  // The admin is not a student and must not appear in the students list.
+  let users = await queryDocs("users", [limit(1000)]);
   users = users.filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase());
+  if (q) {
+    users = users.filter((u) => [u.name, u.email, u.acuId, u.phone]
+      .some((v) => String(v || "").toLowerCase().includes(q)));
+  }
+  users.sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
   const uids = users.map((u) => u.id);
   const [enr, prog, att] = await Promise.all([
     rowsForUids("enrollments", uids), rowsForUids("progress", uids),
@@ -2867,15 +2918,15 @@ async function loadStudentsPage(reset = false) {
   const group = (rows) => { const m = new Map();
     for (const r of rows) { if (!m.has(r.uid)) m.set(r.uid, []); m.get(r.uid).push(r); } return m; };
   const enrM = group(enr), progM = group(prog), attM = group(att);
-  const rows = users.map((u) => ({
+  studentsPage.rows = users.map((u) => ({
     ...u,
     enrolled: (enrM.get(u.id) || []).filter((e) => e.status === "active"),
     completed: completedLectures(progM.get(u.id) || []),
     attempts: attM.get(u.id) || [],
   }));
-  const known = new Set(studentsPage.rows.map((r) => r.id));
-  studentsPage.rows = reset || q ? rows
-    : [...studentsPage.rows, ...rows.filter((r) => !known.has(r.id))];
+  studentsPage.cursor = null;
+  studentsPage.exhausted = true;
+  studentsPage.loadedAt = Date.now();
 }
 
 function adminShell(body) {
@@ -2930,7 +2981,7 @@ async function viewAdmin() {
   // Moderators are limited to students / questions / payments.
   if (isModerator && !["students", "questions", "payments"].includes(adminTab)) adminTab = "questions";
   if (adminTab === "stats") {
-    if (!platformCounts) await loadPlatformCounts();
+    if (!platformCounts || Date.now() - platformCountsAt > 10000) await loadPlatformCounts();
     const c = platformCounts || {};
     const statCards = [
       ["🎓", c.students, "طالب مسجل"],
@@ -3238,7 +3289,7 @@ async function viewAdmin() {
       </div>`);
   }
   if (adminTab === "students") {
-    if (!studentsPage.rows.length && !studentsPage.search) {
+    if (!studentsPage.loadedAt || Date.now() - studentsPage.loadedAt > 10000) {
       await loadStudentsPage(true).catch(() => {});
     }
     return adminShell(`
@@ -3248,6 +3299,7 @@ async function viewAdmin() {
           value="${esc(studentsPage.search)}"></div>
         <button class="btn btn-gold" data-action="students-search-btn">بحث</button>
         <button class="btn btn-ghost" data-action="students-reset">عرض الكل</button>
+        <button class="btn btn-ghost" data-action="students-refresh">🔄 تحديث القائمة</button>
         ${isAdmin ? `<button class="btn btn-emerald" data-action="students-export">📥 تقرير Excel (CSV)</button>` : ""}
       </div>
       ${/* Cards instead of a wide table: on phones the table scrolled
@@ -3292,9 +3344,9 @@ async function viewAdmin() {
              تحميل المزيد من الطلاب</button>` : ""}`);
   }
   if (adminTab === "questions") {
-    const { orderBy, limit } = fb.api.fs;
-    const qs = await queryDocs("lectureQuestions",
-      [orderBy("createdAt", "desc"), limit(100)]).catch(() => []);
+    const { limit } = fb.api.fs;
+    const qs = (await queryDocs("lectureQuestions", [limit(200)]).catch(() => []))
+      .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
     const pending = qs.filter((q) => q.status !== "answered");
     const answered = qs.filter((q) => q.status === "answered");
     const lectureTitle = (id) => {
@@ -3325,9 +3377,9 @@ async function viewAdmin() {
   }
   if (adminTab === "payments") {
     const settings = await loadPaymentSettings();
-    const { orderBy, limit } = fb.api.fs;
-    const reqs = await queryDocs("paymentRequests",
-      [orderBy("createdAt", "desc"), limit(100)]).catch(() => []);
+    const { limit } = fb.api.fs;
+    const reqs = (await queryDocs("paymentRequests", [limit(200)]).catch(() => []))
+      .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
     const pending = reqs.filter((r) => r.status === "pending");
     const done = reqs.filter((r) => r.status !== "pending");
     const methodLabel = (m) => m === "instapay" ? "📱 InstaPay" : "📞 فودافون كاش";
@@ -3376,8 +3428,9 @@ async function viewAdmin() {
       ${done.slice(0, 20).map(rCard).join("")}`);
   }
   if (adminTab === "notifications") {
-    const { orderBy, limit } = fb.api.fs;
-    const bcs = await queryDocs("broadcasts", [orderBy("createdAt", "desc"), limit(5)]).catch(() => []);
+    const { limit } = fb.api.fs;
+    const bcs = (await queryDocs("broadcasts", [limit(20)]).catch(() => []))
+      .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)).slice(0, 5);
     return adminShell(`
       <div class="panel">
         <h3 style="margin-bottom:16px">🔔 إرسال إشعار / إعلان</h3>
@@ -4191,8 +4244,13 @@ document.addEventListener("click", async (e) => {
     await loadStudentsPage(true).catch(() => {});
     render();
   }
+  else if (action === "students-refresh") {
+    studentsPage.loadedAt = 0;
+    await loadStudentsPage(true).catch(() => {});
+    render();
+  }
   else if (action === "students-reset") {
-    studentsPage = { rows: [], cursor: null, exhausted: false, search: "" };
+    studentsPage = { rows: [], cursor: null, exhausted: false, search: "", loadedAt: 0 };
     await loadStudentsPage(true).catch(() => {});
     render();
   }
@@ -4208,9 +4266,10 @@ document.addEventListener("click", async (e) => {
   else if (action === "students-export") {
     try {
       // Fetch all students (bounded, 1000) for the report, not just the page.
-      const { orderBy, limit } = fb.api.fs;
-      const users = (await queryDocs("users", [orderBy("createdAt", "desc"), limit(1000)]))
-        .filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase());
+      const { limit } = fb.api.fs;
+      const users = (await queryDocs("users", [limit(1000)]))
+        .filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase())
+        .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
       const uids = users.map((u) => u.id);
       const [enr, prog, att] = await Promise.all([
         rowsForUids("enrollments", uids), rowsForUids("progress", uids),
