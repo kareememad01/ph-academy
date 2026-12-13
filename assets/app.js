@@ -3620,13 +3620,19 @@ async function viewAdmin() {
           : `<a href="${r.proofImage}" target="_blank" rel="noopener">
             <img loading="lazy" decoding="async" src="${r.proofImage}" alt="سكرين شوت التحويل"
               style="max-width:100%;border-radius:10px;margin-top:10px;border:1px solid var(--line)"></a>
-            <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — اضغط عليها للتكبير (بيتنقل لدرايف تلقائياً)</small><br>`) : "⚠️ لا توجد صورة تحويل مرفقة<br>"}
+            <br><small style="color:var(--muted)">📸 سكرين شوت التحويل — اضغط عليها للتكبير (بيتنقل لدرايف تلقائياً)</small><br>`)
+          : r.proofDeletedAt ? "🗑️ تم حذف صورة إثبات الدفع لتوفير مساحة Firebase — سجل الدفع محفوظ<br>"
+          : r.proofDriveUrl ? `📸 <a href="${esc(r.proofDriveUrl)}" target="_blank" rel="noopener">صورة إثبات الدفع على جوجل درايف</a><br>`
+          : "⚠️ لا توجد صورة تحويل مرفقة<br>"}
         الحالة: ${r.status === "pending" ? "⏳ بانتظار مراجعتك" : r.status === "paid" ? "✅ تم التأكيد والتفعيل" : "❌ مرفوض"}</p>
       ${r.status === "pending" && isAdmin ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn btn-gold btn-sm" data-action="payment-approve" data-id="${r.id}">
           ✅ تأكيد وصول الفلوس وتفعيل الاشتراك</button>
         <button class="btn btn-danger btn-sm" data-action="payment-reject" data-id="${r.id}">❌ رفض الطلب</button>
-      </div>` : r.status === "pending" ? `<p style="color:var(--muted);margin-top:10px">👁️ عرض فقط — الموافقة على الطلبات للأدمن.</p>` : ""}
+      </div>` : r.status === "pending" ? `<p style="color:var(--muted);margin-top:10px">👁️ عرض فقط — الموافقة على الطلبات للأدمن.</p>`
+      : r.proofImage && isAdmin ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn btn-danger btn-sm" data-action="payment-delete-proof" data-id="${r.id}">🗑️ حذف إثبات الدفع</button>
+      </div>` : ""}
     </div>`;
     return adminShell(`
       ${isAdmin ? `<div class="panel">
@@ -4583,9 +4589,32 @@ document.addEventListener("click", async (e) => {
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       }, { merge: true });
     }
-    await updateDoc(ref, { status: "paid", reviewedBy: user.uid, updatedAt: serverTimestamp() });
+    // Enrollment(s) exist now, so the proof screenshot is no longer needed:
+    // clear its base64 from Firestore to save space, keep the payment record.
+    await updateDoc(ref, {
+      status: "paid", reviewedBy: user.uid, updatedAt: serverTimestamp(),
+      proofImage: "", proofDeletedAt: serverTimestamp(), proofDeletedBy: user.uid,
+    });
     await audit("payment_approved", { requestId: el.dataset.id, uid: r.uid });
-    toast("✅ تم تأكيد الدفع وتفعيل الاشتراك للطالب");
+    toast("✅ تم تأكيد الدفع وتفعيل الاشتراك وحذف صورة الإثبات لتوفير المساحة");
+    render();
+  }
+  else if (action === "payment-delete-proof") {
+    if (!isAdmin) { toast("⛔ حذف إثبات الدفع للأدمن فقط"); return; }
+    if (!confirm("حذف صورة إثبات الدفع لتوفير مساحة Firebase؟ سجل الدفع نفسه هيفضل محفوظ.")) return;
+    const { doc, getDoc, updateDoc, serverTimestamp } = fb.api.fs;
+    const ref = doc(fb.db, "paymentRequests", el.dataset.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) { toast("⚠️ الطلب غير موجود"); return; }
+    const r = snap.data();
+    if (r.status === "pending") { toast("⚠️ راجع الطلب واقبله أو ارفضه الأول قبل حذف الإثبات"); return; }
+    if (!r.proofImage) { toast("ℹ️ صورة الإثبات محذوفة بالفعل"); render(); return; }
+    await updateDoc(ref, {
+      proofImage: "", proofDeletedAt: serverTimestamp(),
+      proofDeletedBy: user.uid, updatedAt: serverTimestamp(),
+    });
+    await audit("payment_proof_deleted", { requestId: el.dataset.id, uid: r.uid });
+    toast("🗑️ تم حذف صورة إثبات الدفع وتوفير المساحة");
     render();
   }
   else if (action === "reload-lecture") { if (currentLecture) openLecture(currentLecture); }
