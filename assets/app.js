@@ -296,6 +296,42 @@ let currentLecture = null;   // lecture in open player
 let leaderboardRows = [];    // {uid, displayName, points, completed, bestAvg}
 let myPoints = 0;
 let homePackages = [];       // packages shown on the homepage as courses
+let sessionSeq = 0;          // invalidates stale async work after logout/account switch
+let authKnown = false;       // first onAuthStateChanged callback has fired
+let sessionLoading = false;  // auth known, core data still loading (show shell/skeleton)
+let coreReady = false;
+let renderSeq = 0;           // only the newest render may write the page
+let dashboardWarmKey = "";   // course-content warm-up already scheduled for this data
+
+/* Minimal display-only profile cache: lets the dashboard greet the student
+ * instantly on login while Firestore confirms the real profile in parallel.
+ * Never trusted for authority (admin/disabled always come from Auth/Firestore),
+ * keyed by uid, and cleared on logout. */
+const profileCacheKey = (uid) => `teryaq-profile-v1:${uid}`;
+function readCachedProfile(u) {
+  try {
+    const raw = localStorage.getItem(profileCacheKey(u.uid));
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (!p || p.id !== u.uid) return null;
+    if (p.email && u.email && p.email !== u.email.toLowerCase()) return null;
+    return { id: u.uid, name: p.name || "", email: (u.email || p.email || "").toLowerCase(),
+      acuId: p.acuId || "", phone: p.phone || "", role: "student" };
+  } catch { return null; }
+}
+function cacheProfile(p) {
+  if (!p?.id) return;
+  try {
+    localStorage.setItem(profileCacheKey(p.id), JSON.stringify({
+      id: p.id, name: p.name || "", email: (p.email || "").toLowerCase(),
+      acuId: p.acuId || "", phone: p.phone || "",
+    }));
+  } catch {}
+}
+function clearCachedProfile(uid) {
+  if (!uid) return;
+  try { localStorage.removeItem(profileCacheKey(uid)); } catch {}
+}
 
 /* ---------------- crypto helpers ---------------- */
 async function sha256Hex(text) {
@@ -340,52 +376,113 @@ async function initFirebase() {
   }).catch((err) => toast(googleAuthErrorMessage(err)));
 
   authMod.onAuthStateChanged(fb.auth, async (u) => {
+    authKnown = true;
+    const seq = ++sessionSeq;
+    const previousUid = user?.uid;
+    if (previousUid && previousUid !== u?.uid) clearCachedProfile(previousUid);
     user = u;
     if (!u) {
+      clearCachedProfile(previousUid);
       profile = null; isAdmin = false; isOwner = false; isModerator = false;
-      enrollments = new Map(); progress = new Map(); attempts = [];
-      notifications = []; contentCache = new Map();
+      enrollments = new Map(); chapterEnrollments = new Set();
+      lectureEnrollments = new Set(); progress = new Map(); attempts = [];
+      notifications = []; contentCache = new Map(); courses = [];
+      homePackages = []; leaderboardRows = []; myPoints = 0;
+      sessionLoading = false; coreReady = false; dashboardWarmKey = "";
       stopNotificationWatcher();
-      await loadCatalog().catch(() => { courses = []; });
-      render();
+      render({ preserveScroll: true });
       return;
     }
-    try {
-      const token = await u.getIdTokenResult();
-      isAdmin = token.claims.admin === true ||
-        (u.email === ADMIN_EMAIL && u.emailVerified === true);
-      if (u.email === ADMIN_EMAIL && !u.emailVerified) {
-        toast("⚠️ حساب الأدمن يحتاج تأكيد الإيميل — أرسلنا رابط تأكيد، افتحه ثم سجّل خروج ودخول");
-        if (!adminVerifySent) {
-          adminVerifySent = true;
-          authMod.sendEmailVerification(u).catch(() => {});
-        }
+    // Fast open: paint the shell immediately from Auth + cached profile,
+    // then load everything else in parallel instead of one long chain
+    // (token -> profile -> push/SW -> catalog -> own data -> notifications
+    // -> packages -> leaderboard write) before the first render.
+    sessionLoading = true; coreReady = false; dashboardWarmKey = "";
+    isOwner = u.email === ADMIN_EMAIL && u.emailVerified === true;
+    isAdmin = isOwner;
+    isModerator = false;
+    const pending = pendingProfile?.email === (u.email || "").toLowerCase()
+      ? pendingProfile : null;
+    profile = readCachedProfile(u) || {
+      id: u.uid, name: pending?.name || u.displayName || "",
+      email: (u.email || "").toLowerCase(),
+      acuId: pending?.acuId || "", phone: pending?.phone || "",
+      role: isOwner ? "admin" : "student",
+    };
+    if (u.email === ADMIN_EMAIL && !u.emailVerified) {
+      toast("⚠️ حساب الأدمن يحتاج تأكيد الإيميل — أرسلنا رابط تأكيد، افتحه ثم سجّل خروج ودخول");
+      if (!adminVerifySent) {
+        adminVerifySent = true;
+        authMod.sendEmailVerification(u).catch(() => {});
       }
-      await ensureProfile(u);
+    }
+    render({ preserveScroll: true });
+
+    // Push state can wait on the service worker; never block opening on it.
+    refreshPushState().then(() => {
+      if (seq === sessionSeq && !$("modal").classList.contains("open") &&
+          ["home", "dashboard", "notifications"].includes(route.name))
+        render({ preserveScroll: true });
+    }).catch(() => {});
+
+    // Custom-claim admin check in parallel. The verified owner email is
+    // already admin above; a claim-only admin gets the full catalog as
+    // soon as the token lands, without delaying everyone else's login.
+    const tokenPromise = u.getIdTokenResult().then(async (token) => {
+      if (seq !== sessionSeq || token.claims.admin !== true || isAdmin) return;
+      isAdmin = true; isModerator = false;
+      await loadCatalog().catch(() => {});
+      if (seq === sessionSeq) render({ preserveScroll: true });
+    }).catch(() => {});
+
+    try {
+      // Profile confirmation and core data race each other; the page
+      // opens when the slower of the two finishes, not their sum.
+      const [,] = await Promise.all([
+        ensureProfile(u, seq),
+        refreshAll({ fast: true, seq }),
+      ]);
+      if (seq !== sessionSeq) return;
       // Roles: the users doc role field (only an admin can set it — see
       // Firestore rules). Co-admins get full admin powers; moderators get
       // questions + students/payments view only.
       isOwner = u.email === ADMIN_EMAIL && u.emailVerified === true;
-      if (profile?.role === "admin") isAdmin = true;
+      if (isOwner || profile?.role === "admin") isAdmin = true;
       isModerator = !isAdmin && profile?.role === "moderator";
       // A disabled (deleted) account cannot use the platform, except the
       // owner email which can never be disabled this way.
-      if (profile?.disabled && !(u.email === ADMIN_EMAIL && u.emailVerified)) {
+      if (profile?.disabled && !isOwner) {
         toast("⛔ تم تعطيل حسابك من قبل الأدمن — تواصل مع إدارة المنصة");
         await authMod.signOut(fb.auth);
         return;
       }
-      await refreshPushState().catch(() => {});
-      await refreshAll();
-    } catch (e) { console.error(e); toast("⚠️ تعذر تحميل بياناتك — راجع الاتصال"); }
-    render();
+      cacheProfile(profile);
+      sessionLoading = false; coreReady = true;
+      render({ preserveScroll: true });
+      loadSecondaryData(seq).catch(() => {});
+      // A co-admin's catalog was fetched published-only while his role was
+      // still being confirmed; top it up with drafts in the background.
+      if (isAdmin && !isOwner) {
+        loadCatalog().then(() => {
+          if (seq === sessionSeq) render({ preserveScroll: true });
+        }).catch(() => {});
+      }
+      void tokenPromise;
+    } catch (e) {
+      if (seq !== sessionSeq) return;
+      console.error(e);
+      sessionLoading = false; coreReady = true;
+      toast("⚠️ تعذر تحميل بياناتك — راجع الاتصال");
+      render({ preserveScroll: true });
+    }
   });
 }
 
-async function ensureProfile(u) {
+async function ensureProfile(u, seq = sessionSeq) {
   const { doc, getDoc, setDoc, serverTimestamp } = fb.api.fs;
   const ref = doc(fb.db, "users", u.uid);
   const snap = await getDoc(ref);
+  if (seq !== sessionSeq) return; // logged out / switched account meanwhile
   const adminProfile = u.email === ADMIN_EMAIL && u.emailVerified === true;
   const email = (u.email || "").toLowerCase();
   const pending = pendingProfile && pendingProfile.email === email ? pendingProfile : null;
@@ -415,9 +512,11 @@ async function ensureProfile(u) {
     if (adminProfile && profile.role !== "admin") fix.role = "admin";
     if (Object.keys(fix).length) {
       Object.assign(profile, fix);
-      await setDoc(ref, { ...fix, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+      // Backfill is housekeeping, not something login should wait on.
+      setDoc(ref, { ...fix, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
     }
   }
+  if (seq === sessionSeq) cacheProfile(profile);
   if (pending) pendingProfile = null;
 }
 
@@ -450,17 +549,18 @@ async function loadCatalog() {
   }
 }
 
-async function refreshAll() {
-  if (!fb || !user) return;
-  const { where, orderBy, limit } = fb.api.fs;
-  await loadCatalog().catch(() => {});
+async function loadOwnData(uid) {
+  const { where, limit } = fb.api.fs;
   const [enr, prog, att] = await Promise.all([
-    queryDocs("enrollments", [where("uid", "==", user.uid), limit(PAGE.courses)]).catch(() => []),
-    queryDocs("progress", [where("uid", "==", user.uid),
+    queryDocs("enrollments", [where("uid", "==", uid), limit(PAGE.courses)]).catch(() => []),
+    queryDocs("progress", [where("uid", "==", uid),
       limit(PAGE.ownProgress)]).catch(() => []),
-    queryDocs("quizAttempts", [where("uid", "==", user.uid),
+    queryDocs("quizAttempts", [where("uid", "==", uid),
       limit(PAGE.ownAttempts)]).catch(() => []),
   ]);
+  return { enr, prog, att };
+}
+function applyOwnData({ enr, prog, att }) {
   enrollments = new Map(enr.filter((e) => e.status === "active" && !e.lectureId && !e.chapter).map((e) => [e.courseId, e]));
   chapterEnrollments = new Set(enr.filter((e) => e.status === "active" && e.chapter)
     .map((e) => `${e.courseId}::${e.chapter}`));
@@ -468,11 +568,42 @@ async function refreshAll() {
     .map((e) => e.lectureId));
   progress = new Map(prog.map((p) => [p.lectureId, p]));
   attempts = att;
-  contentCache = new Map();
-  await loadNotifications().catch(() => { notifications = []; });
-  homePackages = await queryDocs("packages", []).catch(() => []);
-  await syncLeaderboard().catch(() => {});
+}
+/* Secondary data (notifications + leaderboard write) must never delay
+ * opening the platform after login; it lands in the background and only
+ * the nav badge / notifications page refresh when it arrives. */
+async function loadSecondaryData(seq) {
+  await Promise.all([
+    loadNotifications().catch(() => { notifications = []; }),
+    syncLeaderboard().catch(() => {}),
+  ]);
+  if (seq !== sessionSeq || !user) return;
   startNotificationWatcher();
+  renderNav();
+  if (route.name === "notifications" && !$("modal").classList.contains("open"))
+    render({ preserveScroll: true });
+}
+async function refreshAll({ fast = false, seq = sessionSeq } = {}) {
+  if (!fb || !user) return;
+  const uid = user.uid;
+  contentCache = new Map();
+  dashboardWarmKey = "";
+  // Catalog, own data, and packages are independent: fetch them together
+  // instead of catalog-first-then-the-rest.
+  const [, own, packages] = await Promise.all([
+    loadCatalog().catch(() => {}),
+    loadOwnData(uid),
+    queryDocs("packages", []).catch(() => []),
+  ]);
+  if (seq !== sessionSeq || user?.uid !== uid) return;
+  applyOwnData(own);
+  homePackages = packages;
+  if (fast) {
+    // Login path: open now. The auth flow starts secondary data once the
+    // profile/role is confirmed, so an admin never syncs as a student.
+    return;
+  }
+  await loadSecondaryData(seq);
 }
 
 async function loadNotifications() {
@@ -1570,6 +1701,7 @@ async function handleForgot() {
 
 async function logout() {
   flushCurrentProgress();
+  clearCachedProfile(user?.uid);
   await fb.api.auth.signOut(fb.auth);
   go("#/");
   toast("تم تسجيل الخروج بنجاح");
@@ -2358,6 +2490,7 @@ const LANDING_CATEGORIES = [
 ];
 
 function viewHome() {
+  const loadingStats = sessionLoading && !coreReady;
   const myCount = enrollments.size;
   const doneCount = completedLectures([...progress.values()]);
   const featured = courses.slice(0, 8);
@@ -2374,12 +2507,12 @@ function viewHome() {
         <button class="btn btn-ghost hero-cta share-hero-btn" type="button" data-action="share-platform"><span class="ui-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg></span>مشاركة المنصة</button>
       </div>
       <div class="stats hero-stats">
-        <div class="stat"><b>${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
+        <div class="stat"><b>${user && !loadingStats ? courses.length : "—"}</b><span>كورس متاح</span></div>
         ${isAdmin
-          ? `<div class="stat"><b>${courses.length}</b><span>كورس في المنصة</span></div>`
-          : `<div class="stat"><b>${user ? myCount : "—"}</b><span>كورس مفعّل عندك</span></div>
-             <div class="stat"><b>${user ? doneCount : "—"}</b><span>محاضرة مكتملة</span></div>
-             <div class="stat"><b>${user ? attempts.length : "—"}</b><span>كويز تم حله</span></div>`}
+          ? `<div class="stat"><b>${loadingStats ? "—" : courses.length}</b><span>كورس في المنصة</span></div>`
+          : `<div class="stat"><b>${user && !loadingStats ? myCount : "—"}</b><span>كورس مفعّل عندك</span></div>
+             <div class="stat"><b>${user && !loadingStats ? doneCount : "—"}</b><span>محاضرة مكتملة</span></div>
+             <div class="stat"><b>${user && !loadingStats ? attempts.length : "—"}</b><span>كويز تم حله</span></div>`}
       </div>
     </div>
     <div class="hero-visual" aria-hidden="true">
@@ -2606,16 +2739,55 @@ function viewCourses() {
   </section>`;
 }
 
+function dashboardShellHTML() {
+  const name = profile?.name || user?.displayName || user?.email || "طالب";
+  return `
+  <section class="section student-shell student-welcome" style="margin-top:26px">
+    <h2>🎓 أهلاً، <span class="accent">${esc(name)}</span></h2>
+    <p class="sub">${esc(user?.email || "")} • جارٍ تحميل كورساتك وتقدمك…</p>
+  </section>
+  ${skeletonHTML("page")}`;
+}
+/* Warm course contents (for progress %) behind the already-open dashboard,
+ * a few at a time, then repaint once. Never blocks first paint. */
+function warmDashboardContent(myCourses) {
+  const missing = myCourses.filter((c) => !contentCache.has(c.id));
+  if (!missing.length) return;
+  const key = `${user?.uid || ""}:${missing.map((c) => c.id).join(",")}`;
+  if (dashboardWarmKey === key) return;
+  dashboardWarmKey = key;
+  const seq = sessionSeq;
+  (async () => {
+    let i = 0;
+    const worker = async () => {
+      while (i < missing.length && seq === sessionSeq)
+        await loadCourseContent(missing[i++].id).catch(() => {});
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    if (seq === sessionSeq && route.name === "dashboard" &&
+        !$("modal").classList.contains("open"))
+      render({ preserveScroll: true });
+  })().catch(() => {});
+}
 async function viewDashboard() {
+  if (sessionLoading && !coreReady) return dashboardShellHTML();
   const myCourses = courses.filter((c) => enrollments.has(c.id) || isAdmin);
   const continueRows = [...progress.values()]
     .filter((p) => !p.completed && p.positionSeconds > 5)
     .sort((a, b) => tsMs(b.updatedAt) - tsMs(a.updatedAt)).slice(0, 5);
+  // Only the courses the student actually stopped in are needed for the
+  // "continue" rows — load those in parallel. Previously EVERY course's
+  // lectures/files/quizzes loaded one course after another before the
+  // dashboard could paint (worst for the admin, who "has" all courses).
+  const continueCourseIds = [...new Set(continueRows.map((p) => p.courseId).filter(Boolean))];
   const lectureTitle = new Map();
-  for (const c of myCourses) {
-    const content = await loadCourseContent(c.id).catch(() => ({ lectures: [] }));
-    for (const l of content.lectures) lectureTitle.set(l.id, { lecture: l, course: c });
-  }
+  await Promise.all(continueCourseIds.map(async (courseId) => {
+    const course = courseById(courseId);
+    if (!course) return;
+    const content = await loadCourseContent(courseId).catch(() => ({ lectures: [] }));
+    for (const l of content.lectures) lectureTitle.set(l.id, { lecture: l, course });
+  }));
+  warmDashboardContent(myCourses);
   const doneCount = completedLectures([...progress.values()]);
   const avgQuiz = attempts.length
     ? Math.round(attempts.reduce((s, a) => s + (a.percent || 0), 0) / attempts.length) : 0;
@@ -2660,11 +2832,12 @@ async function viewDashboard() {
     ${myCourses.length ? `<div class="cards" style="margin-top:14px">${myCourses.map((c) => {
         const content = contentCache.get(c.id);
         const pct = courseProgressPct(c.id, content?.lectures);
+        const pctLabel = content ? `${pct}%` : "…";
         return `<article class="card my-course-card">
-          <div class="my-course-top"><span class="badge">${esc(c.badge || "ترياق")}</span><span class="progress-pct">${pct}%</span></div>
+          <div class="my-course-top"><span class="badge">${esc(c.badge || "ترياق")}</span><span class="progress-pct">${pctLabel}</span></div>
           <h3>${esc(c.title)}</h3><p class="clamp">${esc(c.description || "")}</p>
-          <div class="progressbar"><i style="width:${pct}%"></i></div>
-          <p class="progress-label">إنجاز المحاضرات: ${pct}%</p>
+          <div class="progressbar"><i style="width:${content ? pct : 0}%"></i></div>
+          <p class="progress-label">إنجاز المحاضرات: ${pctLabel}</p>
           <div class="foot"><button class="btn btn-gold btn-sm" data-action="open-course"
             data-id="${c.id}">دخول الكورس ←</button></div></article>`;
       }).join("")}</div>`
@@ -4081,7 +4254,9 @@ function addQuizQuestionBlock() {
 }
 
 /* ---------------- render + global actions ---------------- */
-async function render() {
+async function render({ preserveScroll = false } = {}) {
+  const myRender = ++renderSeq;
+  const scrollY = window.scrollY;
   renderNav();
   const app = $("app");
   if (!isFirebaseConfigured) {
@@ -4092,10 +4267,22 @@ async function render() {
   if (!fb) { app.setAttribute("aria-busy","true"); app.innerHTML = skeletonHTML(route.name === "home" ? "home" : "page"); return; }
   const needsAuth = ["courses", "dashboard", "course", "notifications", "admin", "leaderboard"].includes(route.name);
   if (needsAuth && !user) {
+    if (!authKnown) { // session may still be restoring; don't flash login
+      app.setAttribute("aria-busy", "true");
+      app.innerHTML = skeletonHTML("page");
+      return;
+    }
     app.removeAttribute("aria-busy");
     app.innerHTML = viewHome();
     initUX(app);
     openAuth("login");
+    return;
+  }
+  // While core login data loads, home/dashboard paint their shell at once;
+  // other pages keep the skeleton instead of flashing empty states.
+  if (sessionLoading && !coreReady && !["home", "dashboard"].includes(route.name)) {
+    app.setAttribute("aria-busy", "true");
+    app.innerHTML = skeletonHTML("page");
     return;
   }
   app.setAttribute("aria-busy", "true");
@@ -4111,9 +4298,10 @@ async function render() {
       case "admin": html = await viewAdmin(); break;
       default: html = viewHome();
     }
+    if (myRender !== renderSeq) return; // a newer render owns the page now
     app.removeAttribute("aria-busy");
     app.classList.remove("ux-page"); void app.offsetWidth; app.classList.add("ux-page");
-    app.innerHTML = pushBanner() + html;
+    app.innerHTML = (sessionLoading && !coreReady ? "" : pushBanner()) + html;
     initUX(app);
     animateCounters();
     bindAdminForms();
@@ -4132,12 +4320,13 @@ async function render() {
       if (e.key === "Enter") document.querySelector("[data-action=students-search-btn]")?.click();
     });
   } catch (err) {
+    if (myRender !== renderSeq) return;
     console.error(err);
     app.removeAttribute("aria-busy");
     app.innerHTML = `<div class="empty"><span class="big">⚠️</span>
       حدث خطأ أثناء التحميل. <a href="#/">عودة للرئيسية</a></div>`;
   }
-  window.scrollTo({ top: 0 });
+  window.scrollTo({ top: preserveScroll ? scrollY : 0 });
 }
 
 document.addEventListener("click", async (e) => {
