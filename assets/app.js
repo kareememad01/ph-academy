@@ -52,6 +52,7 @@ const ICON_PATHS = {
   smartphone:'<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
   camera:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   send:'<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+  share:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
   mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
   clipboard:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/>',
   message:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -1050,6 +1051,71 @@ function closeModal() {
   currentLecture = null;
 }
 $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) closeModal(); });
+
+/* ---------------- share the platform ---------------- */
+function platformShareData() {
+  const url = new URL("./", location.href).href;
+  return {
+    title: "منصة ترياق | Teryaq",
+    text: "منصة ترياق — المنصة التعليمية الشاملة لكلية الصيدلة: محاضرات وملفات وكويزات وتقدم محفوظ على كل أجهزتك.",
+    url,
+  };
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+function openShareFallback() {
+  const { title, text, url } = platformShareData();
+  const wa = `https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`;
+  const tg = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+  const fb = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`;
+  const brandIcon = (path) =>
+    `<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>`;
+  openModal(`
+    <div class="share-sheet">
+      <img class="share-logo" src="./assets/teryaq-logo-320.jpg" width="96" height="96" decoding="async" alt="منصة ترياق">
+      <h2>مشاركة المنصة</h2>
+      <p>ابعت لينك ${esc(title)} لزمايلك وخليهم يستفيدوا من المحاضرات والكويزات.</p>
+      <div class="share-grid">
+        <a class="share-option wa" href="${wa}" target="_blank" rel="noopener">
+          <span class="share-ic">${brandIcon("M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z")}</span>
+          واتساب</a>
+        <a class="share-option tg" href="${tg}" target="_blank" rel="noopener">
+          <span class="share-ic">${brandIcon("M21.9 4.4 19 19.1c-.2 1-.8 1.2-1.6.8l-4.5-3.3-2.2 2.1c-.2.2-.4.4-.9.4l.3-4.6L18.5 7c.4-.3-.1-.5-.6-.2L7.6 13.3 3.2 11.9c-1-.3-1-1 .2-1.4l17.3-6.7c.8-.3 1.5.2 1.2.6Z")}</span>
+          تيليجرام</a>
+        <a class="share-option fb" href="${fb}" target="_blank" rel="noopener">
+          <span class="share-ic">${brandIcon("M14 8h2.5V4.5H14A4.5 4.5 0 0 0 9.5 9v2H7v3.5h2.5V21H13v-6.5h2.6l.4-3.5h-3V9c0-.6.4-1 1-1Z")}</span>
+          فيسبوك</a>
+      </div>
+      <div class="share-link-row">
+        <input id="share-link" type="text" readonly value="${esc(url)}" aria-label="لينك المنصة">
+        <button class="btn btn-gold" type="button" data-action="share-copy">نسخ اللينك</button>
+      </div>
+    </div>`);
+}
+async function sharePlatform() {
+  const data = platformShareData();
+  if (navigator.share && (!navigator.canShare || navigator.canShare(data))) {
+    try {
+      await navigator.share(data);
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return; // user closed the share sheet
+    }
+  }
+  openShareFallback();
+}
 
 /* ---------------- hamburger drawer ---------------- */
 function openDrawer() { $("nav-drawer").classList.add("open"); $("drawer-overlay").classList.add("open"); }
@@ -2244,6 +2310,7 @@ function viewHome() {
         ${user
           ? `<button class="btn btn-gold hero-cta" data-action="nav" data-nav="courses" data-hash="#/courses">📚 استكشف الكورسات ←</button>`
           : `<button class="btn btn-gold hero-cta" data-action="auth" data-tab="register">🎓 ابدأ مجانًا ←</button>`}
+        <button class="btn btn-ghost hero-cta share-hero-btn" type="button" data-action="share-platform"><span class="ui-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg></span>مشاركة المنصة</button>
       </div>
       <div class="stats hero-stats">
         <div class="stat"><b>${user ? courses.length : "—"}</b><span>كورس متاح</span></div>
@@ -3976,6 +4043,13 @@ document.addEventListener("click", async (e) => {
   else if (action === "google-login") handleGoogleLogin(el);
   else if (action === "forgot") { e.preventDefault(); handleForgot(); }
   else if (action === "close-modal") closeModal();
+  else if (action === "share-platform") sharePlatform();
+  else if (action === "share-copy") {
+    const input = $("share-link");
+    const url = input?.value || platformShareData().url;
+    if (await copyText(url)) toast("تم نسخ لينك المنصة");
+    else { input?.focus(); input?.select(); toast("انسخ اللينك يدويًا من الخانة"); }
+  }
   else if (action === "resend-verify") {
     await fb.api.auth.sendEmailVerification(user).catch(() => {});
     toast("📧 أرسلنا رابط تأكيد جديد إلى بريدك");
