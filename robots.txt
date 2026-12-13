@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ph-academy-4c1c7.web.app/sitemap.xml
+Sitemap: https://teryaqedu.pages.dev/sitemap.xml
+
+
