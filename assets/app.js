@@ -613,9 +613,18 @@ async function loadNotifications() {
   const scopes = [null, ...enrollments.keys()];
   if (isAdmin) scopes.push(...courses.map((c) => c.id));
   const uniq = [...new Set(scopes)];
-  const chunks = await Promise.all(uniq.map((courseId) =>
-    queryDocs("notifications", [where("courseId", "==", courseId),
-      limit(PAGE.notifications)]).catch(() => [])));
+  const chunks = await Promise.all([
+    ...uniq.map((courseId) =>
+      queryDocs("notifications", [where("courseId", "==", courseId),
+        limit(PAGE.notifications)]).catch(() => [])),
+    // Personal notifications addressed to this student only.
+    user ? queryDocs("notifications", [where("targetUid", "==", user.uid),
+      limit(PAGE.notifications)]).catch(() => []) : [],
+    // Admin sees personal notifications he sent (sentinel courseId keeps
+    // them out of every student's general/course queries + rules check).
+    isAdmin ? queryDocs("notifications", [where("courseId", "==", "__personal__"),
+      limit(PAGE.notifications)]).catch(() => []) : [],
+  ]);
   const seen = new Map();
   for (const n of chunks.flat()) seen.set(n.id, n);
   notifications = [...seen.values()]
@@ -1513,9 +1522,12 @@ function startNotificationWatcher() {
   const scopes = [null, ...enrollments.keys()];
   if (isAdmin) scopes.push(...courses.map((c) => c.id));
   seenNotifIds = new Set(notifications.map((n) => n.id));
-  [...new Set(scopes)].slice(0, 12).forEach((courseId) => {
-    const q = query(collection(fb.db, "notifications"),
-      where("courseId", "==", courseId), limit(20));
+  const watchQueries = [...new Set(scopes)].slice(0, 12).map((courseId) =>
+    query(collection(fb.db, "notifications"),
+      where("courseId", "==", courseId), limit(20)));
+  watchQueries.push(query(collection(fb.db, "notifications"),
+    where("targetUid", "==", user.uid), limit(20)));
+  watchQueries.forEach((q) => {
     const unsub = onSnapshot(q, (snap) => {
       let changed = false;
       snap.docChanges().forEach((ch) => {
@@ -3100,7 +3112,7 @@ function viewNotifications() {
       <div class="row"><div class="ic">🔔</div>
         <div class="meta"><b>${esc(n.title || "إشعار")}</b>
           <span>${esc(n.body || "")}<br>${fmtDate(n.createdAt)}
-          ${n.courseId && courseById(n.courseId) ? `• ${esc(courseById(n.courseId).title)}` : "• كل الطلاب"}</span></div>
+          ${n.targetUid ? "• إشعار خاص بيك" : n.courseId && courseById(n.courseId) ? `• ${esc(courseById(n.courseId).title)}` : "• كل الطلاب"}</span></div>
       </div>`).join("")}</div>`
       : `<div class="empty"><span class="big">🔔</span>لا توجد إشعارات بعد.</div>`}
   </section>`;
@@ -3674,6 +3686,9 @@ async function viewAdmin() {
   }
   if (adminTab === "notifications") {
     const { limit } = fb.api.fs;
+    const notifStudents = (await queryDocs("users", [limit(1000)]).catch(() => []))
+      .filter((u) => (u.email || "").toLowerCase() !== ADMIN_EMAIL.toLowerCase())
+      .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"));
     const bcs = (await queryDocs("broadcasts", [limit(20)]).catch(() => []))
       .sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)).slice(0, 5);
     return adminShell(`
@@ -3681,9 +3696,20 @@ async function viewAdmin() {
         <h3 style="margin-bottom:16px">🔔 إرسال إشعار / إعلان</h3>
         <form id="admin-notif-form">
           <div class="field"><label>لمن؟</label>
-            <select id="an-course">
-              <option value="">كل الطلاب</option>${courseOptions()}
+            <select id="an-audience">
+              <option value="all">كل الطلاب</option>
+              <option value="course">طلاب كورس معين</option>
+              <option value="student">طالب معين بالاسم</option>
             </select></div>
+          <div class="field hidden" id="an-course-wrap"><label>الكورس</label>
+            <select id="an-course">${courseOptions()}</select></div>
+          <div class="field hidden" id="an-student-wrap"><label>ابحث واختر الطالب</label>
+            <input id="an-student-search" placeholder="اكتب اسم الطالب أو إيميله أو رقمه الجامعي">
+            <select id="an-student" size="6" style="margin-top:8px">
+              ${notifStudents.map((u) => `<option value="${u.id}"
+                data-search="${esc([u.name, u.email, u.acuId, u.phone].join(" ").toLowerCase())}">${esc(u.name || "بدون اسم")} — ${esc(u.email || "")}</option>`).join("")}
+            </select>
+            <small style="color:var(--muted)">الإشعار ده هيشوفه الطالب ده بس.</small></div>
           <div class="field"><label>عنوان الإشعار</label>
             <input id="an-title" required placeholder="مثال: محاضرة جديدة نزلت "></div>
           <div class="field"><label>نص الإشعار</label>
@@ -3706,7 +3732,7 @@ async function viewAdmin() {
       <div class="list" style="margin-top:18px">
         ${notifications.map((n) => `<div class="row"><div class="ic">🔔</div>
           <div class="meta"><b>${esc(n.title || "")}</b>
-            <span>${esc(n.body || "")}<br>${fmtDate(n.createdAt)}</span></div>
+            <span>${esc(n.body || "")}<br>${fmtDate(n.createdAt)}${n.targetUid ? " • 👤 طالب معين" : ""}</span></div>
           <button class="btn btn-danger btn-sm" data-action="delete-notif" data-id="${n.id}">حذف</button>
         </div>`).join("")}
       </div>`);
@@ -4405,22 +4431,44 @@ function bindAdminForms() {
   });
 
   const notifForm = $("admin-notif-form");
+  if (notifForm) {
+    const aud = $("an-audience");
+    const syncAud = () => {
+      $("an-course-wrap")?.classList.toggle("hidden", aud.value !== "course");
+      $("an-student-wrap")?.classList.toggle("hidden", aud.value !== "student");
+    };
+    aud?.addEventListener("change", syncAud); syncAud();
+    $("an-student-search")?.addEventListener("input", (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      [...$("an-student").options].forEach((o) =>
+        o.hidden = !!q && !o.dataset.search.includes(q));
+    });
+  }
   if (notifForm) notifForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!isAdmin) { toast("⛔ الإشعارات للأدمن فقط"); return; }
     const { collection, addDoc, serverTimestamp } = fb.api.fs;
     try {
       const title = $("an-title").value.trim(), body = $("an-body").value.trim();
-      const courseId = $("an-course").value || null;
+      const audience = $("an-audience")?.value || "all";
+      const targetUid = audience === "student" ? ($("an-student")?.value || null) : null;
+      if (audience === "student" && !targetUid) {
+        toast("⚠️ اختر الطالب الأول"); return;
+      }
+      const courseId = audience === "student" ? "__personal__"
+        : audience === "course" ? ($("an-course").value || null) : null;
       await addDoc(collection(fb.db, "notifications"), {
-        courseId, title, body,
+        courseId, targetUid, title, body,
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
       // Device push broadcast: picked up by the scheduled push job (≤10 min)
       // and sent to every subscribed device (course-scoped when a course
       // is chosen). Students who never enabled push get nothing — the
       // banner asks them to enable on their next visit.
-      if ($("an-push")?.checked) {
+      // No general push broadcast for a personal notification: the push
+      // job would deliver it to everyone. The targeted student gets it
+      // live in-app / on-device while the platform is open (watcher).
+      if ($("an-push")?.checked && !targetUid) {
         await addDoc(collection(fb.db, "broadcasts"), {
           courseId, title, body, by: user.uid,
           createdAt: serverTimestamp(), sentAt: null, sentCount: 0,
@@ -4428,7 +4476,9 @@ function bindAdminForms() {
       }
       await loadNotifications().catch(() => {});
       startNotificationWatcher();
-      toast("🔔 تم نشر الإشعار — هيوصل فورًا داخل المنصة، وللأجهزة المفعّلة طول ما المنصة مفتوحة");
+      toast(targetUid
+        ? "🔔 تم إرسال الإشعار للطالب ده بس — هيشوفه فورًا داخل المنصة"
+        : "🔔 تم نشر الإشعار — هيوصل فورًا داخل المنصة، وللأجهزة المفعّلة طول ما المنصة مفتوحة");
       await loadNotifications(); render();
     } catch (err) { toast(`⚠️ ${err.message || "تعذر نشر الإشعار"}`); }
   });
