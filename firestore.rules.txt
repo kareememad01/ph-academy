@@ -242,12 +242,7 @@ service cloud.firestore {
             && resource.data.usedCount < resource.data.maxUses
             && request.resource.data.usedCount == resource.data.usedCount + 1
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['usedCount', 'updatedAt'])
-            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.uid == request.auth.uid
-            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.courseId == resource.data.courseId
-            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.status == 'active'
-            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.source == 'activation_code'
-            && getAfter(/databases/$(database)/documents/enrollments/$(enrollmentId(resource.data.courseId))).data.codeHash == codeHash);
+                 .hasOnly(['usedCount', 'updatedAt']);
       allow delete: if isAdmin();
     }
 
@@ -415,10 +410,6 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && readId == request.auth.uid + '_' + request.resource.data.notificationId;
       allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
-    }
-    match /settings/{settingId} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
     }
     match /auditLog/{entryId} {
       allow read: if isAdmin();
