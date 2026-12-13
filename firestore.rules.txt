@@ -330,10 +330,15 @@ service cloud.firestore {
         && request.resource.data.senderPhone is string
         && request.resource.data.senderPhone.size() >= 1
         && request.resource.data.status == "pending";
+      // Admin review; proofImage may only be CLEARED (never replaced) to
+      // free Firestore space after approval, keeping the payment record.
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(["status", "reviewedBy", "updatedAt"])
-        && request.resource.data.status in ["paid", "rejected"];
+             .hasOnly(["status", "reviewedBy", "updatedAt",
+                       "proofImage", "proofDeletedAt", "proofDeletedBy"])
+        && request.resource.data.status in ["paid", "rejected"]
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["proofImage"])
+            || request.resource.data.proofImage == "");
       allow delete: if isAdmin();
     }
 
