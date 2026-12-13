@@ -56,6 +56,15 @@ service cloud.firestore {
     function canReadCourseContent(courseId, published) {
       return isAdmin() || (published == true && enrolled(courseId));
     }
+    // Chapter subscribers: progress doc has no chapter field, so resolve
+    // the lecture's chapter from its doc (previously chapter-only students
+    // could never save progress — enrolledAny was checked with chapter "").
+    function enrolledForLecture(courseId, lectureId) {
+      return enrolled(courseId) || enrolledLecture(courseId, lectureId)
+        || (exists(/databases/$(database)/documents/lectures/$(lectureId))
+            && enrolledChapter(courseId,
+                 get(/databases/$(database)/documents/lectures/$(lectureId)).data.get('chapter', '')));
+    }
     function ownProgressFields() {
       return request.resource.data.uid == request.auth.uid
         && request.resource.data.courseId is string
@@ -66,15 +75,15 @@ service cloud.firestore {
         && request.resource.data.percent is number
         && request.resource.data.percent >= 0
         && request.resource.data.percent <= 100
-        && enrolledAny(request.resource.data.courseId,
-             request.resource.data.lectureId, "");
+        && enrolledForLecture(request.resource.data.courseId,
+             request.resource.data.lectureId);
     }
 
     match /users/{uid} {
       // Moderators may read the students list (to view students/progress).
       allow read: if isOwner(uid) || isAdmin() || isModerator();
       allow create: if isOwner(uid)
-        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
         && (request.resource.data.role == 'student'
             || (isAdminEmail() && request.resource.data.role == 'admin'));
       // Students may edit profile fields but cannot promote themselves and
@@ -90,7 +99,7 @@ service cloud.firestore {
             && request.resource.data.get('role', 'student') == 'student'
             && resource.data.email != 'kareememad12007925@gmail.com')
         || (isOwner(uid)
-            && request.resource.data.email == resource.data.email
+            && request.resource.data.email.lower() == resource.data.email.lower()
             && request.resource.data.get('disabled', false) == resource.data.get('disabled', false)
             && (request.resource.data.role == resource.data.role
                 || (isAdminEmail() && request.resource.data.role == 'admin')));
@@ -103,7 +112,7 @@ service cloud.firestore {
     match /courses/{courseId} {
       // Course catalogue metadata is visible to signed-in users so locked
       // courses can be shown with a redeem-code prompt. Content is gated below.
-      allow read: if isAdmin() || (signedIn() && resource.data.published == true);
+      allow read: if isAdmin() || (signedIn() && resource.data.get('published', false) == true);
       allow create, update, delete: if isAdmin();
     }
 
@@ -112,21 +121,19 @@ service cloud.firestore {
       // user of a published course so they can buy one lecture/chapter;
       // the video itself is still gated by the media service.
       allow read: if isAdmin()
-        || (signedIn() && resource.data.published == true)
-        || (signedIn() && resource.data.published == true
-            && enrolledAny(resource.data.courseId, lectureId, resource.data.chapter));
+        || (signedIn() && resource.data.get('published', false) == true);
       allow create, update, delete: if isAdmin();
     }
     match /files/{fileId} {
-      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
       allow create, update, delete: if isAdmin();
     }
     match /quizzes/{quizId} {
-      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
       allow create, update, delete: if isAdmin();
     }
     match /questionBank/{questionId} {
-      allow read: if canReadCourseContent(resource.data.courseId, resource.data.published);
+      allow read: if canReadCourseContent(resource.data.get('courseId', ''), resource.data.get('published', false));
       allow create, update, delete: if isAdmin();
     }
     // Private answer keys/explanations: admin-only. Spark grading uses
@@ -137,7 +144,7 @@ service cloud.firestore {
     }
     match /notifications/{notificationId} {
       allow read: if isAdmin()
-        || (signedIn() && (resource.data.courseId == null || enrolled(resource.data.courseId)));
+        || (signedIn() && (resource.data.get('courseId', null) == null || enrolled(resource.data.courseId)));
       allow create, update, delete: if isAdmin();
     }
 
