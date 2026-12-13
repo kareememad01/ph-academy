@@ -710,7 +710,7 @@ async function openPaySubscribe(kind, targetId, courseId) {
         <input id="pay-sender" required placeholder="01xxxxxxxxx"></div>
       <div class="field"><label>ملاحظة (اختياري)</label>
         <input id="pay-note" placeholder="أي تفاصيل إضافية"></div>
-      <div class="field"><label>📸 سكرين شوت من التحويل (صورة من تطبيق البنك/فودافون كاش — تُصغَّر تلقائياً)</label>
+      <div class="field"><label>📸 سكرين شوت من التحويل (صورة من تطبيق البنك/فودافون كاش — تُضغط تلقائياً قبل الرفع)</label>
         <input id="pay-proof" type="file" accept="image/*"></div>
       <button class="btn btn-gold" style="width:100%" type="submit">📩 إرسال طلب الدفع للمراجعة</button>
     </form>`);
@@ -727,28 +727,76 @@ async function openPaySubscribe(kind, targetId, courseId) {
   };
   $("pay-method").addEventListener("change", renderNumber);
   renderNumber();
-  // Downscale the transfer screenshot in the browser (max 900px, JPEG)
-  // so it fits in the payment request and the admin can see it.
-  const readProofImage = () => new Promise((resolve) => {
+  // Compress the transfer screenshot in the browser before it is stored:
+  // max 1280px on the longest side, JPEG starting at quality 0.75, then
+  // quality/size are reduced only as needed to stay under 400KB.
+  const readProofImage = async () => {
     const f = $("pay-proof")?.files?.[0];
-    if (!f) return resolve("");
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, 900 / Math.max(img.width, img.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/jpeg", 0.75));
+    if (!f) return "";
+    const MAX_BYTES = 400 * 1024;
+    const dataUrlBytes = (dataUrl) => {
+      const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+      return Math.floor((base64.length * 3) / 4) - padding;
     };
-    img.onerror = () => resolve("");
-    img.src = URL.createObjectURL(f);
-  });
+    let bitmap = null;
+    let objectUrl = "";
+    try {
+      if (window.createImageBitmap) {
+        try {
+          bitmap = await createImageBitmap(f, { imageOrientation: "from-image" });
+        } catch (e) {
+          bitmap = await createImageBitmap(f);
+        }
+      } else {
+        objectUrl = URL.createObjectURL(f);
+        bitmap = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = objectUrl;
+        });
+      }
+      const sourceWidth = bitmap.width;
+      const sourceHeight = bitmap.height;
+      if (!sourceWidth || !sourceHeight) return "";
+      let scale = Math.min(1, 1280 / Math.max(sourceWidth, sourceHeight));
+      let smallest = "";
+      // A few bounded passes guarantee a small upload even for noisy,
+      // high-resolution screenshots, while normal screenshots keep the
+      // full 1280px / JPEG 0.75 result from the first pass.
+      for (let pass = 0; pass < 8; pass++) {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+        canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const qualities = pass === 0 ? [0.75, 0.68, 0.6, 0.52, 0.45] : [0.65, 0.55, 0.45];
+        for (const quality of qualities) {
+          const dataUrl = canvas.toDataURL("image/jpeg", quality);
+          if (!smallest || dataUrlBytes(dataUrl) < dataUrlBytes(smallest)) smallest = dataUrl;
+          if (dataUrlBytes(dataUrl) <= MAX_BYTES) return dataUrl;
+        }
+        scale *= 0.82;
+      }
+      return smallest;
+    } catch (e) {
+      return "";
+    } finally {
+      if (bitmap?.close) bitmap.close();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  };
   $("pay-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       const proofImage = await readProofImage();
-      if (proofImage && proofImage.length > 700000) {
+      const proofBytes = proofImage
+        ? Math.floor(((proofImage.length - proofImage.indexOf(",") - 1) * 3) / 4)
+        : 0;
+      if (proofBytes > 400 * 1024) {
         toast("⚠️ صورة التحويل كبيرة جداً — جرّب صورة أصغر أو أوضح"); return;
       }
       const { collection, addDoc, serverTimestamp } = fb.api.fs;
