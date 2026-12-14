@@ -1208,3 +1208,15 @@ header{position:sticky;top:0;z-index:60;padding-inline:0;background:var(--header
   .share-fab,.share-option{transition:none}
   .share-fab:hover,.share-option:hover{transform:none}
 }
+
+/* Dark theme contrast fixes */
+html[data-theme='dark'] .theme-btn,html[data-theme='dark'] .menu-btn,html[data-theme='dark'] #lang-toggle{color:#f5c86b!important;background:rgba(255,255,255,.07)!important;border-color:rgba(255,255,255,.28)!important}
+html[data-theme='dark'] main section,html[data-theme='dark'] .card,html[data-theme='dark'] .panel,html[data-theme='dark'] .band{background:#101b2c!important;color:#e8f0fa!important}
+html[data-theme='dark'] .step,html[data-theme='dark'] .pro-plan,html[data-theme='dark'] .course-card,html[data-theme='dark'] .lecture-card,html[data-theme='dark'] .pro-faq details,html[data-theme='dark'] article,html[data-theme='dark'] .share-option,html[data-theme='dark'] .stat-card,html[data-theme='dark'] .dash-card,html[data-theme='dark'] .auth-card,html[data-theme='dark'] .form-card{background:#16263d!important;color:#e8f0fa!important;border-color:rgba(255,255,255,.14)!important}
+html[data-theme='dark'] main h1,html[data-theme='dark'] main h2,html[data-theme='dark'] main h3,html[data-theme='dark'] main h4{color:#f2f7fd!important}
+html[data-theme='dark'] main p,html[data-theme='dark'] .muted{color:#c3d3e6!important}
+html[data-theme='dark'] input:not([type='checkbox']):not([type='radio']),html[data-theme='dark'] textarea,html[data-theme='dark'] select{background:#16263d!important;color:#fff!important;border-color:rgba(255,255,255,.25)!important}
+html[data-theme='dark'] input::placeholder,html[data-theme='dark'] textarea::placeholder{color:#a9bdd3!important}
+html[data-theme='dark'] .nav-drawer,html[data-theme='dark'] .notif-panel,html[data-theme='dark'] .notifications-panel{background:#0d1728!important;color:#e8f0fa!important}
+html[data-theme='dark'] .modal,html[data-theme='dark'] .dialog,html[data-theme='dark'] .sheet,html[data-theme='dark'] .modal-card{background:#101b2c!important;color:#e8f0fa!important}
+@media(max-width:640px){.hbar{flex-wrap:wrap}.header-search{order:10;flex:1 1 100%}}
