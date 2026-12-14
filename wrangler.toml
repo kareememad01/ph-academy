@@ -1,8 +1,0 @@
-name = "teryaq-media"
-main = "worker/media-worker.js"
-compatibility_date = "2025-01-01"
-workers_dev = true
-
-[vars]
-TIGRIS_BUCKET = "teryaq-media"
-ADMIN_EMAIL = "kareememad12007925@gmail.com"
