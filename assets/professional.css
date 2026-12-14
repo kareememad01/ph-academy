@@ -1220,3 +1220,5 @@ html[data-theme='dark'] input::placeholder,html[data-theme='dark'] textarea::pla
 html[data-theme='dark'] .nav-drawer,html[data-theme='dark'] .notif-panel,html[data-theme='dark'] .notifications-panel{background:#0d1728!important;color:#e8f0fa!important}
 html[data-theme='dark'] .modal,html[data-theme='dark'] .dialog,html[data-theme='dark'] .sheet,html[data-theme='dark'] .modal-card{background:#101b2c!important;color:#e8f0fa!important}
 @media(max-width:640px){.hbar{flex-wrap:wrap}.header-search{order:10;flex:1 1 100%}}
+html[data-theme='dark'] .modal-box,html[data-theme='dark'] #toast,html[data-theme='dark'] .drawer{background:#101b2c!important;color:#e8f0fa!important}
+html[data-theme='dark'] .modal-box h2,html[data-theme='dark'] .modal-box p{color:#e8f0fa!important}
