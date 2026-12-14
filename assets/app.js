@@ -3219,7 +3219,7 @@ function adminShell(body) {
       </div>
       <div class="admin-head-actions">${pushButton()}</div>
     </div>
-    ${canManageContent() && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ${MEDIA_SETUP_MSG}
+    ${canManageContent() && !mediaReady() ? `<div class="notice">🎬 <b>رفع الفيديو والملفات:</b> ارفع مباشرة إلى Google Drive من داخل نموذج المحاضرة أو الملف، أو الصق رابط YouTube (غير مدرج) / Google Drive وسيعمل فورًا داخل المنصة.
       إضافة المحاضرات بروابط يوتيوب/درايف والملخصات والكويزات شغالة دلوقتي عادي.</div>` : ""}
     <nav class="admin-nav-grid" aria-label="أقسام لوحة التحكم">
       ${isAdmin ? allTabs : modTabs}
@@ -3338,7 +3338,7 @@ async function viewAdmin() {
       <div class="panel">
         <h3 style="margin-bottom:8px">🎬 رفع محاضرة مباشرة داخل المنصة</h3>
         <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
-          اختر ملف المحاضرة من جهازك وسيُرفع مباشرة ويُشغَّل داخل المنصة
+          ارفع المحاضرة إلى Google Drive من هنا أو الصق رابط YouTube (غير مدرج) / Google Drive، وستُشغَّل داخل المنصة المنصة
           بسرعات 0.5x–2x. لاختيار الجودة ارفع نسخاً إضافية (720p/360p) —
           بدونها تعمل الجودة الأصلية.</p>
         <form id="admin-lecture-form">
@@ -3364,22 +3364,22 @@ async function viewAdmin() {
             <textarea id="al-desc" rows="2"></textarea></div>
           <div class="field"><label>مصدر الفيديو</label>
             <select id="al-source">
-              <option value="upload">رفع فيديو للمنصة (تخزين المنصة)</option>
+              <option value="drive" selected>☁️ جوجل درايف — ارفع من هنا أو الصق رابط (يشتغل جوه المنصة)</option><option value="upload" ${mediaReady() ? "" : "disabled"}>رفع فيديو للمنصة (تخزين المنصة${mediaReady() ? "" : " — غير متصل حاليًا"})</option>
               <option value="youtube">▶رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
-              <option value="drive">جوجل درايف — ارفع من هنا أو الصق رابط (يشتغل جوه المنصة)</option>
+               
             </select></div>
           <div class="field" id="al-youtube-wrap" style="display:none"><label>رابط فيديو يوتيوب (غير مدرج)</label>
             <input id="al-youtube" type="url" placeholder="مثال: https://youtu.be/xxxxxxxxxxx" style="direction:ltr;text-align:left"></div>
-          <div class="field" id="al-drive-wrap" style="display:none"><label>رابط محاضرة جوجل درايف</label>
+          <div class="field" id="al-drive-wrap"><label>رابط محاضرة جوجل درايف</label>
             <input id="al-drive" type="url" placeholder="مثال: https://drive.google.com/file/d/XXXX/view" style="direction:ltr;text-align:left">
             ${driveButtons({ target: "al-drive", title: "al-title", status: "al-drive-status",
               accept: "video/*,audio/*", mimeTypes: "video/*,audio/*", progress: "al" })}</div>
-          <div class="field"><label>ملف المحاضرة (فيديو/صوت) — الجودة الأصلية</label>
-            <input id="al-file" type="file" accept="video/*,audio/*" required></div>
+          <div class="field" style="display:none"><label>ملف المحاضرة (فيديو/صوت) — الجودة الأصلية</label>
+            <input id="al-file" type="file" accept="video/*,audio/*"></div>
           <div class="grid2">
-            <div class="field"><label>نسخة 720p (اختياري)</label>
+            <div class="field" style="display:none"><label>نسخة 720p (اختياري)</label>
               <input id="al-file-720" type="file" accept="video/*"></div>
-            <div class="field"><label>نسخة 360p (اختياري)</label>
+            <div class="field" style="display:none"><label>نسخة 360p (اختياري)</label>
               <input id="al-file-360" type="file" accept="video/*"></div>
           </div>
           <div id="al-progress" class="hidden">
@@ -3395,7 +3395,7 @@ async function viewAdmin() {
       <div class="panel">
         <h3 style="margin-bottom:8px">📁 رفع ملف مباشرة داخل المنصة</h3>
         <p style="color:var(--muted);line-height:1.9;margin-bottom:16px">
-          ارفع الملف من جهازك وسيفتحه الطالب داخل المنصة بصيغته الأصلية كما رفعته بالضبط.</p>
+          ارفع الملف إلى Google Drive من هنا أو الصق رابط Google Drive، وسيفتحه الطالب داخل المنصة. أو اكتب محتوى نصيًا بدل ملف.</p>
         <form id="admin-file-form">
           <div class="grid2">
             <div class="field"><label>الكورس</label>
@@ -3409,7 +3409,7 @@ async function viewAdmin() {
                 <option>ملخص</option><option>محاضرة مكتوبة</option><option>أسئلة</option>
                 <option>جداول</option><option>أخرى</option>
               </select></div>
-            <div class="field"><label>الملف</label>
+            <div class="field" ${mediaReady() ? "" : 'style="display:none"'}><label>الملف (تخزين المنصة)</label>
               <input id="af-file" type="file"></div>
           </div>
           <div class="field"><label>أو جوجل درايف (ارفع من هنا أو الصق رابط — الطالب يفتح الملف من المنصة)</label>
@@ -4202,13 +4202,13 @@ function bindAdminForms() {
     const dr = alSource.value === "drive";
     $("al-youtube-wrap").style.display = yt ? "" : "none";
     $("al-drive-wrap").style.display = dr ? "" : "none";
-    $("al-file").required = !(yt || dr);
+    $("al-file").required = !(yt || dr); [$("al-file"), $("al-file-720"), $("al-file-360")].forEach((el) => { if (el) el.closest(".field").style.display = (yt || dr) ? "none" : ""; });
   });
   if (lectureForm) lectureForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!canManageContent()) { toast("⛔ إضافة المحاضرات للأدمن أو المشرف فقط"); return; }
     const courseId = $("al-course").value;
-    const source = $("al-source")?.value || "upload";
+    const source = $("al-source")?.value || "drive";
     const { doc, setDoc, serverTimestamp, collection } = fb.api.fs;
     const ref = doc(collection(fb.db, "lectures"));
     const btn = lectureForm.querySelector("[type=submit]");
