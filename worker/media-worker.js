@@ -1,7 +1,6 @@
 // Teryaq media worker: Firebase-authenticated presigned uploads/playback on Tigris (free tier).
 // Secrets (Worker settings): TIGRIS_ACCESS_KEY_ID, TIGRIS_SECRET_ACCESS_KEY, TIGRIS_BUCKET, ADMIN_EMAIL
 const PROJECT = "ph-academy-kareem";
-const ENDPOINT = "https://t3.storage.dev";
 const REGION = "auto";
 const ORIGINS = ["https://kareememad01.github.io", "https://teryaqedu.pages.dev"];
 let jwksCache = null;
@@ -27,27 +26,28 @@ async function verifyToken(req) {
 async function sha256Hex(data) { const buf = await crypto.subtle.digest("SHA-256", typeof data === "string" ? new TextEncoder().encode(data) : data); return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join(""); }
 async function hmac(key, data) { const k = await crypto.subtle.importKey("raw", typeof key === "string" ? new TextEncoder().encode(key) : key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]); return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data))); }
 function encKey(key) { return key.split("/").map(encodeURIComponent).join("/"); }
+function host(env) { return `${env.TIGRIS_BUCKET}.t3.storage.dev`; }
 async function signingKey(env, date) { let k = await hmac("AWS4" + env.TIGRIS_SECRET_ACCESS_KEY, date); k = await hmac(k, REGION); k = await hmac(k, "s3"); return hmac(k, "aws4_request"); }
 async function presign(env, method, objectKey, expires, contentType) {
   const now = new Date(); const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); const date = amzDate.slice(0, 8);
-  const scope = `${date}/${REGION}/s3/aws4_request`; const host = "t3.storage.dev";
-  const path = `/${env.TIGRIS_BUCKET}/${encKey(objectKey)}`;
+  const scope = `${date}/${REGION}/s3/aws4_request`;
+  const path = `/${encKey(objectKey)}`;
   const signedHeaders = contentType ? "content-type;host" : "host";
   const params = new URLSearchParams({ "X-Amz-Algorithm": "AWS4-HMAC-SHA256", "X-Amz-Credential": `${env.TIGRIS_ACCESS_KEY_ID}/${scope}`, "X-Amz-Date": amzDate, "X-Amz-Expires": String(expires), "X-Amz-SignedHeaders": signedHeaders });
-  const canonicalHeaders = (contentType ? `content-type:${contentType}\n` : "") + `host:${host}\n`;
+  const canonicalHeaders = (contentType ? `content-type:${contentType}\n` : "") + `host:${host(env)}\n`;
   const canonical = [method, path, params.toString(), canonicalHeaders, signedHeaders, "UNSIGNED-PAYLOAD"].join("\n");
   const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, await sha256Hex(canonical)].join("\n");
   const sig = [...await hmac(await signingKey(env, date), toSign)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${ENDPOINT}${path}?${params.toString()}&X-Amz-Signature=${sig}`;
+  return `https://${host(env)}${path}?${params.toString()}&X-Amz-Signature=${sig}`;
 }
 async function deleteObject(env, objectKey) {
   const now = new Date(); const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); const date = amzDate.slice(0, 8);
-  const scope = `${date}/${REGION}/s3/aws4_request`; const host = "t3.storage.dev";
-  const path = `/${env.TIGRIS_BUCKET}/${encKey(objectKey)}`; const payloadHash = await sha256Hex("");
-  const canonical = ["DELETE", path, "", `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`, "host;x-amz-content-sha256;x-amz-date", payloadHash].join("\n");
+  const scope = `${date}/${REGION}/s3/aws4_request`;
+  const path = `/${encKey(objectKey)}`; const payloadHash = await sha256Hex("");
+  const canonical = ["DELETE", path, "", `host:${host(env)}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`, "host;x-amz-content-sha256;x-amz-date", payloadHash].join("\n");
   const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, await sha256Hex(canonical)].join("\n");
   const sig = [...await hmac(await signingKey(env, date), toSign)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const r = await fetch(ENDPOINT + path, { method: "DELETE", headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, "Authorization": `AWS4-HMAC-SHA256 Credential=${env.TIGRIS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}` } });
+  const r = await fetch(`https://${host(env)}${path}`, { method: "DELETE", headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, "Authorization": `AWS4-HMAC-SHA256 Credential=${env.TIGRIS_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}` } });
   return r.ok || r.status === 404;
 }
 function fieldVal(v) { return v?.stringValue ?? v?.booleanValue ?? v?.integerValue ?? null; }
@@ -75,6 +75,18 @@ export default {
     let body = {}; try { body = await req.json(); } catch (e) {}
     const isAdmin = user.email === ((env.ADMIN_EMAIL || "kareememad12007925@gmail.com").toLowerCase());
     try {
+      if (url.pathname === "/selftest") {
+        if (!isAdmin) return json(req, { error: "admin only" }, 403);
+        const key = `selftest/${crypto.randomUUID()}.txt`;
+        const putUrl = await presign(env, "PUT", key, 600, "text/plain");
+        const put = await fetch(putUrl, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: "teryaq-selftest" });
+        const putBody = (await put.text()).slice(0, 300);
+        const getUrl = await presign(env, "GET", key, 600, null);
+        const get = await fetch(getUrl);
+        const getBody = (await get.text()).slice(0, 100);
+        const del = await deleteObject(env, key);
+        return json(req, { putStatus: put.status, putBody, getStatus: get.status, getBody, deleted: del });
+      }
       if (url.pathname === "/upload-url") {
         if (!isAdmin) return json(req, { error: "admin only" }, 403);
         const size = Number(body.sizeBytes || 0); if (size > 2 * 1024 * 1024 * 1024) return json(req, { error: "file too large (max 2GB)" }, 413);
