@@ -2987,7 +2987,7 @@ async function viewCourse(courseId) {
       const chapterOk = l.chapter && chapterEnrollments.has(`${course.id}::${l.chapter}`);
       return `<div class="row lecture-row ${p?.completed ? "is-done" : ok ? "" : "is-locked"}"><div class="ic lecture-index">${p?.completed ? "✅" : lectureIndex + 1}</div>
         <div class="meta"><b>${esc(l.title)}</b>
-          <span>${l.youtubeId ? "▶️ يوتيوب • " : (l.driveId||l.driveUrl) ? "📁 درايف • " : ""}${esc(l.chapter || "")}${l.duration ? ` • ⏱️ ${esc(l.duration)}` : ""}
+          <span>${esc(l.chapter || "")}${l.duration ? ` • ⏱️ ${esc(l.duration)}` : ""}
           ${p?.completed ? " • ✅ مكتملة" : p ? ` • تقدمك ${p.percent || 0}%` : ""}
           ${ok ? "" : " • 🔒"}</span>
           ${p ? `<div class="progressbar"><i style="width:${p.percent || 0}%"></i></div>` : ""}</div>
