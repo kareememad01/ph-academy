@@ -642,9 +642,9 @@ async function loadNotifications() {
     .slice(0, PAGE.notifications);
 }
 
-const contentWatchers = new Map(); function watchCourseContent(courseId) { if (!fb || !user || contentWatchers.has(courseId) || !fb.api.fs.onSnapshot) return; const { collection, query, where, limit, onSnapshot } = fb.api.fs; const unsubs = []; for (const name of ["lectures", "files", "quizzes"]) { const cons = canManageContent() ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)] : [where("courseId", "==", courseId), where("published", "==", true), limit(PAGE.contentPerCourse)]; unsubs.push(onSnapshot(query(collection(fb.db, name), ...cons), (snap) => { const cur = contentCache.get(courseId); if (!cur) return; const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt)); const sig = (arr) => JSON.stringify((arr || []).map((x) => x.id + "|" + (x.title || "") + "|" + x.published)); const changed = sig(cur[name]) !== sig(rows); cur[name] = rows; cur._at = Date.now(); if (changed && route.name === "course" && route.param === courseId && !$("modal").classList.contains("open")) render({ preserveScroll: true }); }, () => {})); } contentWatchers.set(courseId, unsubs); } async function loadCourseContent(courseId) {
+const contentWatchers = new Map(); function watchCourseContent(courseId) { if (!fb || !user || contentWatchers.has(courseId) || !fb.api.fs.onSnapshot) return; const { collection, query, where, limit, onSnapshot } = fb.api.fs; const unsubs = []; for (const name of ["lectures", "files", "quizzes"]) { const cons = canManageContent() ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)] : [where("courseId", "==", courseId), where("published", "==", true), limit(PAGE.contentPerCourse)]; unsubs.push(onSnapshot(query(collection(fb.db, name), ...cons), (snap) => { const cur = contentCache.get(courseId); if (!cur) return; const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt)); const sig = (arr) => JSON.stringify((arr || []).map((x) => x.id + "|" + (x.title || "") + "|" + x.published)); const changed = sig(cur[name]) !== sig(rows); cur[name] = rows; cur._at = Date.now(); if (changed && route.name === "course" && route.param === courseId && !$("modal").classList.contains("open")) render({ preserveScroll: true }); }, () => {})); } contentWatchers.set(courseId, unsubs); } async function loadCourseContent(courseId, force = false) {
   const hit = contentCache.get(courseId);
-  if (hit && Date.now() - (hit._at || 0) < 5000) return hit;
+  if (hit && !force) { if (Date.now() - (hit._at || 0) >= 5000 && !hit._refreshing) { hit._refreshing = true; loadCourseContent(courseId, true).catch(() => {}).finally(() => { hit._refreshing = false; }); } return hit; }
   const { where, orderBy, limit } = fb.api.fs;
   const part = (name) => queryDocs(name, canManageContent()
     ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)]
@@ -3137,13 +3137,13 @@ async function loadPlatformCounts() {
     const { collection, query, where, getCountFromServer } = fb.api.fs;
     const count = async (name, ...c) =>
       (await getCountFromServer(query(collection(fb.db, name), ...c))).data().count;
-    platformCounts = {
-      students: await count("users"),
-      courses: await count("courses"),
-      activeEnrollments: await count("enrollments", where("status", "==", "active")),
-      completedLectures: await count("progress", where("completed", "==", true)),
-      quizAttempts: await count("quizAttempts"),
-      codes: await count("activationCodes"),
+    const [cStudents,cCourses,cEnroll,cCompleted,cAttempts,cCodes]=await Promise.all([count("users"),count("courses"),count("enrollments",where("status","==","active")),count("progress",where("completed","==",true)),count("quizAttempts"),count("activationCodes")]); platformCounts = {
+      students: cStudents,
+      courses: cCourses,
+      activeEnrollments: cEnroll,
+      completedLectures: cCompleted,
+      quizAttempts: cAttempts,
+      codes: cCodes,
     };
     platformCountsAt = Date.now();
   } catch { platformCounts = null; }
