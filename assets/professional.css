@@ -35,6 +35,13 @@ header{box-shadow:0 8px 30px rgba(15,60,45,.08)}
 .pro-player iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .toolbar,.tabs{backdrop-filter:blur(8px)}
 
+/* Dark themes: admin/stat cards must not be white-on-white */
+.admin-nav-card{color:#0f2b4c}.admin-nav-card small,.admin-nav-card .muted{color:#52657d}
+[data-theme="dark"] .admin-nav-card,body.dark .admin-nav-card,html.dark .admin-nav-card{background:linear-gradient(160deg,#0d2138,#081728)!important;color:#f4f8ff!important;border:1px solid rgba(148,197,255,.22)!important}
+[data-theme="dark"] .admin-nav-card small,body.dark .admin-nav-card small,html.dark .admin-nav-card small{color:#b9cbe0!important}
+[data-theme="dark"] .admin-nav-card.active,body.dark .admin-nav-card.active,html.dark .admin-nav-card.active{background:linear-gradient(135deg,#0e7490,#155e75)!important;color:#fff!important}
+[data-theme="dark"] .stat,body.dark .stat,html.dark .stat{background:#0b1d33!important;color:#f4f8ff!important;border:1px solid rgba(148,197,255,.18)}
+
 /* ===== 2026-12-15 professional theme/contrast pass (all themes) ===== */
 html{scroll-behavior:smooth}body{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
 ::selection{background:rgba(13,148,136,.35)}
