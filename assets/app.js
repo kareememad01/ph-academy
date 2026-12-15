@@ -642,9 +642,9 @@ async function loadNotifications() {
     .slice(0, PAGE.notifications);
 }
 
-async function loadCourseContent(courseId) {
+const contentWatchers = new Map(); function watchCourseContent(courseId) { if (!fb || !user || contentWatchers.has(courseId) || !fb.api.fs.onSnapshot) return; const { collection, query, where, limit, onSnapshot } = fb.api.fs; const unsubs = []; for (const name of ["lectures", "files", "quizzes"]) { const cons = canManageContent() ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)] : [where("courseId", "==", courseId), where("published", "==", true), limit(PAGE.contentPerCourse)]; unsubs.push(onSnapshot(query(collection(fb.db, name), ...cons), (snap) => { const cur = contentCache.get(courseId); if (!cur) return; const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt)); const sig = (arr) => JSON.stringify((arr || []).map((x) => x.id + "|" + (x.title || "") + "|" + x.published)); const changed = sig(cur[name]) !== sig(rows); cur[name] = rows; cur._at = Date.now(); if (changed && route.name === "course" && route.param === courseId && !$("modal").classList.contains("open")) render({ preserveScroll: true }); }, () => {})); } contentWatchers.set(courseId, unsubs); } async function loadCourseContent(courseId) {
   const hit = contentCache.get(courseId);
-  if (hit && Date.now() - (hit._at || 0) < 30000) return hit;
+  if (hit && Date.now() - (hit._at || 0) < 5000) return hit;
   const { where, orderBy, limit } = fb.api.fs;
   const part = (name) => queryDocs(name, canManageContent()
     ? [where("courseId", "==", courseId), limit(PAGE.contentPerCourse)]
@@ -654,7 +654,7 @@ async function loadCourseContent(courseId) {
     .catch(() => []);
   const [lectures, files, quizzes] = await Promise.all(
     [part("lectures"), part("files"), part("quizzes")]);
-  const content = { lectures, files, quizzes, _at: Date.now() };
+  const content = { lectures, files, quizzes, _at: Date.now() }; watchCourseContent(courseId);
   contentCache.set(courseId, content);
   return content;
 }
@@ -3017,7 +3017,7 @@ async function viewCourse(courseId) {
         <button class="btn btn-emerald btn-sm" data-action="open-file"
           data-course="${course.id}" data-id="${f.id}">فتح الملف</button></div>`).join("")}</div>`
       : `<div class="empty"><span class="big">📁</span>لا توجد ملفات منشورة بعد في هذا الكورس.</div>`;
-  } else if (courseTab === "summaries") {
+  } else if (courseTab === "summaries" && !access) { body = lockedBody("الملخصات"); } else if (courseTab === "summaries") {
     body = summaries.length ? `<div class="list file-list">${summaries.map((f) => `
       <div class="row file-row"><div class="ic">📝</div>
         <div class="meta"><b>${esc(f.title)}</b>
@@ -3365,7 +3365,7 @@ async function viewAdmin() {
           <div class="field"><label>مصدر الفيديو</label>
             <select id="al-source">
               <option value="drive" selected>☁️ جوجل درايف — ارفع من هنا أو الصق رابط (يشتغل جوه المنصة)</option><option value="upload" ${mediaReady() ? "" : "disabled"}>رفع فيديو للمنصة (تخزين المنصة${mediaReady() ? "" : " — غير متصل حاليًا"})</option>
-              <option value="youtube">▶رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
+              <option value="upload" ${mediaReady() ? "" : "disabled"}>🎬 رفع فيديو للمنصة (تخزين المنصة)${mediaReady() ? "" : " — غير مربوط حالياً"}</option><option value="youtube">▶رابط يوتيوب خاص (غير مدرج) — يشتغل جوه المنصة</option>
                
             </select></div>
           <div class="field" id="al-youtube-wrap" style="display:none"><label>رابط فيديو يوتيوب (غير مدرج)</label>
