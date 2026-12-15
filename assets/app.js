@@ -541,7 +541,7 @@ async function queryDocs(name, constraints = []) {
 async function rowsForUids(name, uids) {
   const { where, limit } = fb.api.fs;
   const out = [];
-  for (let i = 0; i < uids.length; i += 30) {
+  const chunks=[];for(let i=0;i<uids.length;i+=30)chunks.push(uids.slice(i,i+30));const parts=await Promise.all(chunks.map((c)=>queryDocs(name,[where("uid","in",c),limit(1000)]).catch(()=>[])));return parts.flat();for(let i=0;i<0;i++){
     out.push(...await queryDocs(name,
       [where("uid", "in", uids.slice(i, i + 30)), limit(1000)]).catch(() => []));
   }
@@ -1714,7 +1714,7 @@ async function handleRegister(e) {
   pendingProfile = { name, acuId, phone, email };
   try {
     const cred = await fb.api.auth.createUserWithEmailAndPassword(fb.auth, email, pass);
-    await fb.api.auth.updateProfile(cred.user, { displayName: name }).catch(() => {});
+    fb.api.auth.updateProfile(cred.user, { displayName: name }).catch(() => {});
     const { doc, setDoc, serverTimestamp, collection, getDocs, query, where, limit } = fb.api.fs;
     // Merge (not overwrite): ensureProfile may have created the doc already.
     // A profile-write hiccup must not report the whole signup as failed.
@@ -2940,7 +2940,7 @@ async function viewCourse(courseId) {
   if (!course) return `<div class="empty"><span class="big">📚</span>الكورس غير موجود.
     <br><a href="#/courses">عودة للكورسات</a></div>`;
   const access = hasAccess(course);
-  let content = { lectures: [], files: [], quizzes: [] };
+  let content = { lectures: [], files: [], quizzes: [] };  const packagesPromise = queryDocs("packages", [fb.api.fs.where("courseId", "==", course.id)]).catch(() => []);
   if (access) {
     if (isAdmin) await ensureAdminEnrollment(course.id);
     if (course.accessType === "open" && !enrollments.has(course.id) && !canManageContent()) {
@@ -2956,7 +2956,7 @@ async function viewCourse(courseId) {
   const summaries = content.files.filter((f) => (f.category || "") === "ملخص");
   const regularFiles = content.files.filter((f) => (f.category || "") !== "ملخص");
   const pct = courseProgressPct(course.id, content.lectures);
-  const packages = await queryDocs("packages",
+  const packages = await packagesPromise; if(false) await queryDocs("packages",
     [fb.api.fs.where("courseId", "==", course.id)]).catch(() => []);
   const tabBtn = (id, label, count) => `<button data-action="course-tab" data-tab="${id}"
     class="${courseTab === id ? "active" : ""}">${label}<span class="tab-count">${count}</span></button>`;
@@ -3149,7 +3149,7 @@ async function loadPlatformCounts() {
   } catch { platformCounts = null; }
 }
 
-async function loadStudentsPage(reset = false) {
+let studentsWatchUnsub = null, studentsWatchTimer = null; function watchStudentsLive() {   if (studentsWatchUnsub || !fb || !canManageContent()) return;   const { collection, query, limit, onSnapshot } = fb.api.fs;   let first = true;   studentsWatchUnsub = onSnapshot(query(collection(fb.db, "users"), limit(1000)), () => {     if (first) { first = false; return; }     clearTimeout(studentsWatchTimer);     studentsWatchTimer = setTimeout(async () => {       studentsPage.loadedAt = 0;       if (route.name === "admin" && adminTab === "students" && !$("modal").classList.contains("open")) {         await loadStudentsPage(true).catch(() => {});         render({ preserveScroll: true });       }     }, 800);   }, () => {}); } async function loadStudentsPage(reset = false) {   watchStudentsLive();
   // Fetch-then-sort/filter locally: orderBy("createdAt") hides every doc
   // missing createdAt, and prefix search missed partial Arabic names —
   // new students "appeared with difficulty". At current scale (<=1000)
