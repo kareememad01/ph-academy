@@ -9,7 +9,7 @@ export const firebaseConfig = {
   appId: "1:813836729000:web:42b1f2f021b8e5a7a7609d",
   appCheckSiteKey: "",
   blazeEnabled: false,
-  mediaWorkerUrl: ""
+  mediaWorkerUrl: "https://teryaq-media.kareememad12007925.workers.dev"
 };
 
 // Google Drive direct upload / Picker (admin uploads lectures & files
