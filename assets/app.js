@@ -1962,7 +1962,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", flushCurrentProgress);
 
-/* ---------------- video player ---------------- */
+function playerWatermark(){const t=[(typeof profile!=="undefined"?profile?.name:""),(typeof currentUser!=="undefined"?currentUser?.email:"")||(typeof profile!=="undefined"?profile?.email:"")].filter(Boolean).join(" • ")||"Teryaq";return `<div class="player-watermark" aria-hidden="true"><span>${esc(t)}</span></div>`;} function stripExternalPlayerLinks(){try{if(typeof canManageContent==="function"&&canManageContent())return;}catch(_){}document.querySelectorAll("#modal-box iframe,#modal-box video").forEach(f=>{if(f.tagName==="VIDEO"){try{f.controlsList?.add("nodownload","noremoteplayback");}catch(_){}f.disablePictureInPicture=true;}const p=f.parentElement;if(p&&!p.querySelector(":scope > .player-shield-top")){if(getComputedStyle(p).position==="static")p.style.position="relative";p.insertAdjacentHTML("afterbegin",'<div class="player-shield-top"></div>'+playerWatermark());}});document.querySelectorAll("#modal-box a[href*='youtube.com/watch'],#modal-box a[href*='youtu.be/'],#modal-box a[href*='drive.google.com/file'],#modal-box a[href*='drive.google.com/uc'],#modal-box a[href*='docs.google.com']").forEach(a=>a.remove());} new MutationObserver(()=>stripExternalPlayerLinks()).observe(document.body,{childList:true,subtree:true}); document.addEventListener("contextmenu",e=>{if(e.target.closest?.(".pro-player,.player-shield-wrap,#modal-box iframe,#modal-box video"))e.preventDefault();}); document.addEventListener("dragstart",e=>{if(e.target.closest?.(".pro-player,.player-shield-wrap"))e.preventDefault();}); document.addEventListener("keyup",e=>{if(e.key==="PrintScreen"&&document.querySelector("#modal-box iframe,#modal-box video")){const b=document.querySelector("#modal-box");if(b){b.classList.add("player-blur");setTimeout(()=>b.classList.remove("player-blur"),1500);}try{toast("المحتوى محمي داخل منصة ترياق");}catch(_){}}}); /* ---------------- video player ---------------- */
 async function openLecture(lecture) {
   currentLecture = lecture;
   openModal(`
@@ -2020,8 +2020,8 @@ async function openLecture(lecture) {
     const done = progress.get(lecture.id)?.completed;
     $("player-area").innerHTML = `
       <div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:14px;border:1px solid var(--line)">
-        <iframe src="https://www.youtube-nocookie.com/embed/${esc(youtubeId0)}?rel=0&modestbranding=1&playsinline=1"
-          title="${esc(lecture.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+        <div class="player-shield-top"></div>${playerWatermark()}<iframe src="https://www.youtube-nocookie.com/embed/${esc(youtubeId0)}?rel=0&modestbranding=1&playsinline=1&iv_load_policy=3&fs=1&disablekb=0"
+          title="${esc(lecture.title)}" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
           allowfullscreen referrerpolicy="strict-origin-when-cross-origin"
           style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe>
       </div>
